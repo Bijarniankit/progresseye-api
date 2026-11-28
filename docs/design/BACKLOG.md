@@ -138,6 +138,13 @@ Deferred maintenance chores and dependency upgrades scheduled for execution at t
 - **Checklist Item**:
   - Wrap the database state mutation (`deletedAt: new Date()`) and subsequent assertions in a `try...finally` block (or handle cleanup in `afterEach`) to ensure `deletedAt` is unconditionally restored to `null` even if intermediate test assertions fail or throw unexpected errors.
 
+### 23. Revisit List of 2FA-Required Roles at Later Phases
+- **Context**: In Phase 13b-2, mandatory 2FA enrollment is derived at guard-level from sensitive permissions (`SENSITIVE_PERMISSIONS`), covering `platform_admin`, `principal`, and `accountant`.
+- **Checklist Item**:
+  - Revisit the list of roles and permissions mandating two-factor authentication as subsequent domain modules (e.g. examination management, student medical and counseling records, payroll) are introduced in later phases.
+  - Evaluate whether additional administrative roles (such as `exam_coordinator` or HR personnel) should require mandatory 2FA enrollment upon joining or role assignment.
+
+
 
 
 

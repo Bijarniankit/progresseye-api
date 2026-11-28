@@ -305,6 +305,26 @@ export class AbusePreventionService {
     await this.incrementCounter(`ratelimit:auth:resend:pair:${emailHmac}:${ipHmac}`, 15 * 60);
   }
 
+  async checkInviteJoinRateLimit(ip: string): Promise<void> {
+    const ipHmac = this.getHmac(ip);
+    const attempts = await this.getCounter(`ratelimit:auth:join:ip:${ipHmac}`);
+    if (attempts >= 10) {
+      throw new HttpException(
+        {
+          statusCode: HttpStatus.TOO_MANY_REQUESTS,
+          error: "Too Many Requests",
+          message: "Too many invitation processing attempts. Please try again later.",
+        },
+        HttpStatus.TOO_MANY_REQUESTS,
+      );
+    }
+  }
+
+  async recordInviteJoinAttempt(ip: string): Promise<void> {
+    const ipHmac = this.getHmac(ip);
+    await this.incrementCounter(`ratelimit:auth:join:ip:${ipHmac}`, 15 * 60);
+  }
+
   // --- Redis & Memory Helper Methods ---
 
   private async getCounter(key: string): Promise<number> {

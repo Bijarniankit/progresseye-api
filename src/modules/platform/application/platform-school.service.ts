@@ -13,7 +13,9 @@ import { hmacHash } from "../../../common/utils/sanitization";
 import { AppConfigService } from "../../../config/config.service";
 import { PrismaService } from "../../../infra/prisma/prisma.service";
 import { RoleService } from "../../identity/application/role.service";
-import type { CreateSchoolDto } from "../dto/platform-school.dto";
+import { TokenService } from "../../identity/domain/token.service";
+import { AuthEmailNotificationService } from "../../identity/infra/auth-email-notification.service";
+import type { CreatePrincipalInviteDto, CreateSchoolDto } from "../dto/platform-school.dto";
 import { PlatformAuditService } from "./platform-audit.service";
 
 @Injectable()
@@ -27,6 +29,8 @@ export class PlatformSchoolService {
     private readonly platformAuditService: PlatformAuditService,
     private readonly config: AppConfigService,
     private readonly tenantContext: TenantContextService,
+    private readonly tokenService: TokenService,
+    private readonly authEmailNotificationService: AuthEmailNotificationService,
   ) {
     this.hmacSecret = this.config.get("AUTH_LOG_HMAC_SECRET");
   }
@@ -171,6 +175,117 @@ export class PlatformSchoolService {
           schoolId,
           reseededRoles: 12,
         };
+      },
+    );
+  }
+
+  /**
+   * Dispatches an onboarding invitation for the principal of a provisioned school.
+   * Dispatches email via Mailpit with fragment token link.
+   * Records audit in platform_audit_logs with personal fields logged as "[CHANGED]".
+   */
+  async createPrincipalInvite(
+    schoolId: string,
+    actorUserId: string,
+    dto: CreatePrincipalInviteDto,
+    meta: { ip: string; userAgent?: string },
+  ) {
+    this.tenantContext.validateTenantId(schoolId);
+    if (schoolId === SYSTEM_TENANT_ID) {
+      throw new BadRequestException("Invitations cannot be issued for system-platform tenant.");
+    }
+
+    return this.tenantContext.run(
+      {
+        schoolId: SYSTEM_TENANT_ID,
+        userId: actorUserId,
+        isPlatform: true,
+        clientIpHash: hmacHash(meta.ip || "127.0.0.1", this.hmacSecret),
+      },
+      async () => {
+        return this.prisma.withPlatformTenant(
+          schoolId,
+          async (tx) => {
+            const school = await tx.school.findFirst({
+              where: { id: schoolId, deletedAt: null },
+            });
+            if (!school || school.id === SYSTEM_TENANT_ID) {
+              throw new NotFoundException(`School with ID ${schoolId} not found.`);
+            }
+
+            const principalRole = await tx.role.findFirst({
+              where: { schoolId, slug: "principal", deletedAt: null },
+            });
+            if (!principalRole) {
+              throw new BadRequestException("Principal role not found for school.");
+            }
+
+            const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
+
+            // Generic response when email already exists to prevent enumeration
+            const existingUser = await tx.user.findFirst({
+              where: { schoolId, email: dto.email, deletedAt: null },
+            });
+            if (existingUser) {
+              return {
+                message: "If eligible, an invitation has been dispatched.",
+                email: dto.email,
+                expiresAt,
+              };
+            }
+
+            const rawToken = this.tokenService.generateLifecycleToken();
+            const tokenHash = this.tokenService.hashToken(rawToken);
+            const compoundToken = this.tokenService.buildCompoundLifecycleToken(schoolId, rawToken);
+
+            const invite = await tx.schoolInvite.create({
+              data: {
+                schoolId,
+                roleId: principalRole.id,
+                email: dto.email,
+                firstName: dto.firstName || null,
+                lastName: dto.lastName || null,
+                tokenHash,
+                invitedByUserId: actorUserId,
+                expiresAt,
+              },
+            });
+
+            await this.platformAuditService.recordEvent({
+              actorUserId,
+              action: "PLATFORM_SCHOOL_INVITE_CREATE",
+              resource: "school_invites",
+              resourceId: invite.id,
+              payload: {
+                schoolId,
+                role: "principal",
+                email: "[CHANGED]",
+                firstName: "[CHANGED]",
+                lastName: "[CHANGED]",
+                fields: ["email", "firstName", "lastName"],
+              },
+              clientIp: meta.ip,
+              userAgent: meta.userAgent,
+            });
+
+            await this.authEmailNotificationService.sendInviteEmail(
+              dto.email,
+              compoundToken,
+              school.name,
+              "Principal",
+            );
+
+            return {
+              id: invite.id,
+              schoolId,
+              role: "principal",
+              email: dto.email,
+              expiresAt,
+              message: "Invitation successfully dispatched.",
+            };
+          },
+          { operationName: "CREATE_PRINCIPAL_INVITE" },
+        );
       },
     );
   }

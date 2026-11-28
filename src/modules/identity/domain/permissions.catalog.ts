@@ -196,6 +196,11 @@ export const PERMISSIONS_CATALOG: PermissionDefinition[] = [
     description: "Record fee payments and issue receipts",
   },
   {
+    code: "finance.payment.pay",
+    module: "finance",
+    description: "Pay own fee invoices (parent self-service)",
+  },
+  {
     code: "finance.report.read",
     module: "finance",
     description: "Access financial and tuition fee ledger reports",
@@ -411,7 +416,7 @@ export const TENANT_BUILT_IN_ROLES: BuiltInRoleDefinition[] = [
       "attendance.record.read",
       "assessment.exam.read",
       "finance.invoice.read",
-      "finance.payment.record",
+      "finance.payment.pay",
       "communication.notice.read",
       "documents.record.read",
     ],
@@ -438,7 +443,6 @@ export const TENANT_BUILT_IN_ROLES: BuiltInRoleDefinition[] = [
     permissions: [
       "documents.record.read",
       "documents.record.write",
-      "people.student.read",
       "people.staff.read",
       "communication.notice.read",
     ],
@@ -476,7 +480,6 @@ export const TENANT_BUILT_IN_ROLES: BuiltInRoleDefinition[] = [
     permissions: [
       "operations.transport.read",
       "operations.transport.write",
-      "people.student.read",
       "people.staff.read",
       "communication.notice.read",
     ],
@@ -489,7 +492,6 @@ export const TENANT_BUILT_IN_ROLES: BuiltInRoleDefinition[] = [
     permissions: [
       "operations.hostel.read",
       "operations.hostel.write",
-      "people.student.read",
       "attendance.record.read",
       "attendance.record.write",
       "communication.notice.read",
@@ -500,14 +502,14 @@ export const TENANT_BUILT_IN_ROLES: BuiltInRoleDefinition[] = [
     name: "School Nurse",
     description:
       "Medical caregiver managing student health logs, allergy alerts, and infirmary visits",
-    permissions: ["people.student.read", "people.staff.read", "communication.notice.read"],
+    permissions: ["people.staff.read", "communication.notice.read"],
   },
   {
     slug: "counselor",
     name: "School Counselor",
     description:
       "Student wellbeing counselor with access to confidential counseling and observation notes",
-    permissions: ["people.student.read", "people.staff.read", "communication.notice.read"],
+    permissions: ["people.staff.read", "communication.notice.read"],
   },
 ];
 

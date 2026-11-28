@@ -7,15 +7,15 @@ import {
   TENANT_BUILT_IN_ROLES,
 } from "./permissions.catalog";
 
-describe("Permissions Catalog (Phase 13b-1)", () => {
-  it("should have exactly 43 total permissions in catalog (5 platform, 38 tenant)", () => {
-    expect(PERMISSIONS_CATALOG).toHaveLength(43);
+describe("Permissions Catalog (Phase 13b-2)", () => {
+  it("should have exactly 44 total permissions in catalog (5 platform, 39 tenant)", () => {
+    expect(PERMISSIONS_CATALOG).toHaveLength(44);
 
     const platformPerms = PERMISSIONS_CATALOG.filter((p) => isPlatformPermission(p.code));
     const tenantPerms = PERMISSIONS_CATALOG.filter((p) => !isPlatformPermission(p.code));
 
     expect(platformPerms).toHaveLength(5);
-    expect(tenantPerms).toHaveLength(38);
+    expect(tenantPerms).toHaveLength(39);
 
     const expectedPlatformCodes = [
       "platform.school.create",
@@ -25,6 +25,7 @@ describe("Permissions Catalog (Phase 13b-1)", () => {
       "platform.invite.create",
     ];
     expect(platformPerms.map((p) => p.code).sort()).toEqual(expectedPlatformCodes.sort());
+    expect(tenantPerms.some((p) => p.code === "finance.payment.pay")).toBe(true);
   });
 
   it("should verify every code in SENSITIVE_PERMISSIONS exists in PERMISSIONS_CATALOG and fail on unknown codes", () => {
@@ -88,26 +89,50 @@ describe("Permissions Catalog (Phase 13b-1)", () => {
     }
   });
 
-  it("should verify principal role holds exactly 38 non-platform tenant permissions", () => {
+  it("should verify principal role holds exactly 38 non-platform tenant permissions (all tenant perms except parent self-service finance.payment.pay)", () => {
     const principalRole = TENANT_BUILT_IN_ROLES.find((r) => r.slug === "principal");
     expect(principalRole).toBeDefined();
     expect(principalRole?.permissions).toHaveLength(38);
 
-    const tenantPermCodes = PERMISSIONS_CATALOG.filter((p) => !isPlatformPermission(p.code)).map(
-      (p) => p.code,
-    );
+    const tenantPermCodes = PERMISSIONS_CATALOG.filter(
+      (p) => !isPlatformPermission(p.code) && p.code !== "finance.payment.pay",
+    ).map((p) => p.code);
     expect(principalRole?.permissions.sort()).toEqual(tenantPermCodes.sort());
   });
 
-  it("should verify hostel_warden role holds exactly 6 permissions", () => {
+  it("should verify parent role holds exactly 7 permissions with finance.payment.pay and without finance.payment.record", () => {
+    const parent = TENANT_BUILT_IN_ROLES.find((r) => r.slug === "parent");
+    expect(parent).toBeDefined();
+    expect(parent?.permissions).toHaveLength(7);
+    expect(parent?.permissions).toContain("finance.payment.pay");
+    expect(parent?.permissions).not.toContain("finance.payment.record");
+  });
+
+  it("should verify trimmed roles do NOT hold people.student.read under ADR-011 data protection", () => {
+    const trimmedRoles = [
+      { slug: "librarian", expectedCount: 4 },
+      { slug: "transport_manager", expectedCount: 4 },
+      { slug: "hostel_warden", expectedCount: 5 },
+      { slug: "nurse", expectedCount: 2 },
+      { slug: "counselor", expectedCount: 2 },
+    ];
+
+    for (const { slug, expectedCount } of trimmedRoles) {
+      const role = TENANT_BUILT_IN_ROLES.find((r) => r.slug === slug);
+      expect(role).toBeDefined();
+      expect(role?.permissions).toHaveLength(expectedCount);
+      expect(role?.permissions).not.toContain("people.student.read");
+    }
+  });
+
+  it("should verify hostel_warden role holds exactly 5 permissions", () => {
     const warden = TENANT_BUILT_IN_ROLES.find((r) => r.slug === "hostel_warden");
     expect(warden).toBeDefined();
-    expect(warden?.permissions).toHaveLength(6);
+    expect(warden?.permissions).toHaveLength(5);
     expect(warden?.permissions.sort()).toEqual(
       [
         "operations.hostel.read",
         "operations.hostel.write",
-        "people.student.read",
         "attendance.record.read",
         "attendance.record.write",
         "communication.notice.read",

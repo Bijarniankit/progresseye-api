@@ -1,12 +1,20 @@
 import { BadRequestException, ForbiddenException, NotFoundException } from "@nestjs/common";
+import { AppConfigService } from "../../../config/config.service";
 import { PrismaService } from "../../../infra/prisma/prisma.service";
 import { PermissionCacheService } from "../domain/permission-cache.service";
+import { TokenService } from "../domain/token.service";
+import { AuthEmailNotificationService } from "../infra/auth-email-notification.service";
+import { SessionRepository } from "../infra/session.repository";
 import { RoleService } from "./role.service";
 
 describe("RoleService", () => {
   let service: RoleService;
   let mockPrisma: any;
   let mockCache: jest.Mocked<PermissionCacheService>;
+  let mockTokenService: any;
+  let mockEmailNotification: any;
+  let mockSessionRepo: any;
+  let mockConfig: any;
 
   const schoolId = "11111111-1111-4111-8111-111111111111";
   const actorUserId = "22222222-2222-4222-8222-222222222222";
@@ -20,7 +28,30 @@ describe("RoleService", () => {
       evictUsers: jest.fn(),
     } as unknown as jest.Mocked<PermissionCacheService>;
 
+    mockTokenService = {
+      generateLifecycleToken: jest.fn().mockReturnValue("mock-raw-token"),
+      hashToken: jest.fn().mockReturnValue("mock-token-hash"),
+      buildCompoundLifecycleToken: jest.fn().mockReturnValue(`${schoolId}.mock-raw-token`),
+    };
+
+    mockEmailNotification = {
+      sendInviteEmail: jest.fn().mockResolvedValue(undefined),
+    };
+
+    mockSessionRepo = {
+      findSchoolInviteByTokenHash: jest.fn(),
+      consumeInviteAndCreateUser: jest.fn(),
+      recordAuditLog: jest.fn().mockResolvedValue(undefined),
+    };
+
+    mockConfig = {
+      get: jest.fn().mockReturnValue("test-hmac-secret-32-chars-long"),
+    };
+
     mockPrisma = {
+      school: {
+        findFirst: jest.fn(),
+      },
       permission: {
         upsert: jest.fn(),
         findMany: jest.fn().mockResolvedValue([
@@ -54,10 +85,14 @@ describe("RoleService", () => {
       },
       user: {
         findFirst: jest.fn(),
+        findUnique: jest.fn(),
         update: jest.fn().mockImplementation((args: any) => ({
           id: args.where?.id || targetUserId,
           ...args.data,
         })),
+      },
+      schoolInvite: {
+        create: jest.fn(),
       },
       auditLog: {
         create: jest.fn(),
@@ -67,7 +102,14 @@ describe("RoleService", () => {
       withTenant: jest.fn().mockImplementation(async (_sId: string, fn: any) => fn(mockPrisma)),
     };
 
-    service = new RoleService(mockPrisma as unknown as PrismaService, mockCache);
+    service = new RoleService(
+      mockPrisma as unknown as PrismaService,
+      mockCache,
+      mockTokenService,
+      mockEmailNotification,
+      mockSessionRepo,
+      mockConfig,
+    );
   });
 
   describe("seedGlobalPermissions", () => {
@@ -405,6 +447,190 @@ describe("RoleService", () => {
       });
 
       expect(mockCache.evictUsers).toHaveBeenCalledWith(schoolId, ["user-a", "user-b"]);
+    });
+  });
+
+  describe("isTwoFactorEnabled()", () => {
+    it("should return false if user not found", async () => {
+      mockPrisma.user.findFirst.mockResolvedValue(null);
+      const res = await service.isTwoFactorEnabled(schoolId, "unknown-user");
+      expect(res).toBe(false);
+    });
+
+    it("should return true if user has 2FA enabled", async () => {
+      mockPrisma.user.findFirst.mockResolvedValue({ isTwoFactorEnabled: true });
+      const res = await service.isTwoFactorEnabled(schoolId, actorUserId);
+      expect(res).toBe(true);
+    });
+
+    it("should return false if user has 2FA disabled", async () => {
+      mockPrisma.user.findFirst.mockResolvedValue({ isTwoFactorEnabled: false });
+      const res = await service.isTwoFactorEnabled(schoolId, actorUserId);
+      expect(res).toBe(false);
+    });
+  });
+
+  describe("createStaffInvite()", () => {
+    it("should reject inviting the principal role", async () => {
+      mockPrisma.role.findFirst.mockResolvedValue({
+        id: "role-principal",
+        slug: "principal",
+        rolePermissions: [],
+      });
+
+      await expect(
+        service.createStaffInvite(
+          schoolId,
+          actorUserId,
+          {
+            email: "staff@example.com",
+            firstName: "Bob",
+            lastName: "Jones",
+            roleId: "role-principal",
+          },
+          { ip: "127.0.0.1" },
+        ),
+      ).rejects.toThrow(ForbiddenException);
+    });
+
+    it("should reject inviting student role", async () => {
+      mockPrisma.role.findFirst.mockResolvedValue({
+        id: "role-student",
+        slug: "student",
+        rolePermissions: [],
+      });
+
+      await expect(
+        service.createStaffInvite(
+          schoolId,
+          actorUserId,
+          {
+            email: "staff@example.com",
+            firstName: "Bob",
+            lastName: "Jones",
+            roleId: "role-student",
+          },
+          { ip: "127.0.0.1" },
+        ),
+      ).rejects.toThrow(ForbiddenException);
+    });
+
+    it("should reject inviting parent role", async () => {
+      mockPrisma.role.findFirst.mockResolvedValue({
+        id: "role-parent",
+        slug: "parent",
+        rolePermissions: [],
+      });
+
+      await expect(
+        service.createStaffInvite(
+          schoolId,
+          actorUserId,
+          {
+            email: "staff@example.com",
+            firstName: "Bob",
+            lastName: "Jones",
+            roleId: "role-parent",
+          },
+          { ip: "127.0.0.1" },
+        ),
+      ).rejects.toThrow(ForbiddenException);
+    });
+
+    it("should enforce anti-escalation when actor lacks permissions held by target role", async () => {
+      mockPrisma.role.findFirst.mockResolvedValue({
+        id: "role-accountant",
+        slug: "accountant",
+        name: "Accountant",
+        rolePermissions: [{ permission: { code: "finance.fee.manage" } }],
+      });
+      // Actor only has role.read, lacks finance.fee.manage
+      mockCache.get.mockResolvedValue(["identity.role.read"]);
+
+      await expect(
+        service.createStaffInvite(
+          schoolId,
+          actorUserId,
+          {
+            email: "staff@example.com",
+            firstName: "Bob",
+            lastName: "Jones",
+            roleId: "role-accountant",
+          },
+          { ip: "127.0.0.1" },
+        ),
+      ).rejects.toThrow(ForbiddenException);
+    });
+
+    it("should return generic message if user already exists", async () => {
+      mockPrisma.role.findFirst.mockResolvedValue({
+        id: "role-teacher",
+        slug: "teacher",
+        name: "Teacher",
+        rolePermissions: [{ permission: { code: "identity.role.read" } }],
+      });
+      mockCache.get.mockResolvedValue(["identity.role.read"]);
+      mockPrisma.school.findFirst.mockResolvedValue({ id: schoolId, name: "Greenwood Academy" });
+      mockPrisma.user.findFirst.mockResolvedValue({ id: "existing-user" });
+
+      const res = await service.createStaffInvite(
+        schoolId,
+        actorUserId,
+        {
+          email: "existing@example.com",
+          firstName: "Bob",
+          lastName: "Jones",
+          roleId: "role-teacher",
+        },
+        { ip: "127.0.0.1" },
+      );
+
+      expect(res.message).toContain("If eligible, an invitation has been dispatched.");
+      expect(mockPrisma.schoolInvite.create).not.toHaveBeenCalled();
+    });
+
+    it("should create staff invite, send email, and log audit event for valid invitation", async () => {
+      mockPrisma.role.findFirst.mockResolvedValue({
+        id: "role-teacher",
+        slug: "teacher",
+        name: "Teacher",
+        rolePermissions: [{ permission: { code: "identity.role.read" } }],
+      });
+      mockCache.get.mockResolvedValue(["identity.role.read"]);
+      mockPrisma.user.findFirst.mockResolvedValue(null);
+      mockPrisma.school.findFirst.mockResolvedValue({ id: schoolId, name: "Greenwood Academy" });
+      mockPrisma.schoolInvite.create.mockResolvedValue({ id: "invite-456" });
+
+      const res = await service.createStaffInvite(
+        schoolId,
+        actorUserId,
+        {
+          email: "teacher@example.com",
+          firstName: "Bob",
+          lastName: "Jones",
+          roleId: "role-teacher",
+        },
+        { ip: "127.0.0.1" },
+      );
+
+      expect(res.message).toContain("Invitation successfully dispatched.");
+      expect(mockPrisma.schoolInvite.create).toHaveBeenCalled();
+      expect(mockEmailNotification.sendInviteEmail).toHaveBeenCalledWith(
+        "teacher@example.com",
+        `${schoolId}.mock-raw-token`,
+        "Greenwood Academy",
+        "Teacher",
+      );
+      expect(mockSessionRepo.recordAuditLog).toHaveBeenCalledWith(
+        expect.objectContaining({
+          action: "TENANCY.INVITE_CREATE",
+          metadata: expect.objectContaining({
+            email: "[CHANGED]",
+            firstName: "[CHANGED]",
+            lastName: "[CHANGED]",
+          }),
+        }),
+      );
     });
   });
 });

@@ -5,25 +5,40 @@ import {
   NotFoundException,
 } from "@nestjs/common";
 import type { Prisma } from "@prisma/client";
+import { hmacHash } from "../../../common/utils/sanitization";
+import { AppConfigService } from "../../../config/config.service";
 import { PrismaService } from "../../../infra/prisma/prisma.service";
 import { PermissionCacheService } from "../domain/permission-cache.service";
 import {
   BUILT_IN_ROLES,
   isPlatformPermission,
   PERMISSIONS_CATALOG,
+  requiresTwoFactor,
   SYSTEM_PLATFORM_ROLES,
   TENANT_BUILT_IN_ROLES,
 } from "../domain/permissions.catalog";
+import { TokenService } from "../domain/token.service";
+import type { CreateStaffInviteDto } from "../dto/invite.dto";
 import type { AssignRoleDto, CloneRoleDto, CreateRoleDto, UpdateRoleDto } from "../dto/role.dto";
+import { AuthEmailNotificationService } from "../infra/auth-email-notification.service";
+import { SessionRepository } from "../infra/session.repository";
 
 const ADMIN_REQUIRED_PERMISSIONS = ["identity.role.assign", "tenancy.school.update"];
 
 @Injectable()
 export class RoleService {
+  private readonly hmacSecret: string;
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly cache: PermissionCacheService,
-  ) {}
+    private readonly tokenService: TokenService,
+    private readonly authEmailNotificationService: AuthEmailNotificationService,
+    private readonly sessionRepository: SessionRepository,
+    private readonly config: AppConfigService,
+  ) {
+    this.hmacSecret = this.config.get("AUTH_LOG_HMAC_SECRET");
+  }
 
   /**
    * Seeds all permissions from the canonical catalog into the global permissions catalog.
@@ -118,6 +133,19 @@ export class RoleService {
             });
           }
         }
+
+        // Clean up stale permissions if built-in definition was trimmed
+        const desiredPermIds = builtIn.permissions
+          .map((code) => permMap.get(code))
+          .filter((id): id is string => Boolean(id));
+
+        await tx.rolePermission.deleteMany({
+          where: {
+            schoolId,
+            roleId: role.id,
+            permissionId: { notIn: desiredPermIds },
+          },
+        });
       }
     };
 
@@ -181,6 +209,19 @@ export class RoleService {
   }
 
   /**
+   * Checks whether two-factor authentication is active for a user under tenant isolation.
+   */
+  async isTwoFactorEnabled(schoolId: string, userId: string): Promise<boolean> {
+    return this.prisma.withTenant(schoolId, async (tx) => {
+      const user = await tx.user.findFirst({
+        where: { id: userId, schoolId, deletedAt: null },
+        select: { isTwoFactorEnabled: true },
+      });
+      return user?.isTwoFactorEnabled ?? false;
+    });
+  }
+
+  /**
    * Returns effective permissions and role slugs for the current authenticated user (for UI sidebar).
    */
   async getEffectivePermissionsForMe(
@@ -219,6 +260,11 @@ export class RoleService {
       const roles = await tx.role.findMany({
         where: { schoolId, deletedAt: null },
         include: {
+          rolePermissions: {
+            include: {
+              permission: true,
+            },
+          },
           _count: {
             select: {
               rolePermissions: true,
@@ -229,16 +275,20 @@ export class RoleService {
         orderBy: [{ isSystem: "desc" }, { name: "asc" }],
       });
 
-      return roles.map((r) => ({
-        id: r.id,
-        name: r.name,
-        slug: r.slug,
-        description: r.description,
-        isSystem: r.isSystem,
-        permissionsCount: r._count.rolePermissions,
-        usersCount: r._count.userRoles,
-        createdAt: r.createdAt,
-      }));
+      return roles.map((r) => {
+        const permissions = r.rolePermissions.map((rp) => rp.permission.code);
+        return {
+          id: r.id,
+          name: r.name,
+          slug: r.slug,
+          description: r.description,
+          isSystem: r.isSystem,
+          permissionsCount: r._count.rolePermissions,
+          usersCount: r._count.userRoles,
+          requires2Fa: requiresTwoFactor(permissions),
+          createdAt: r.createdAt,
+        };
+      });
     });
   }
 
@@ -262,13 +312,15 @@ export class RoleService {
         throw new NotFoundException("Role not found");
       }
 
+      const permissions = role.rolePermissions.map((rp) => rp.permission.code);
       return {
         id: role.id,
         name: role.name,
         slug: role.slug,
         description: role.description,
         isSystem: role.isSystem,
-        permissions: role.rolePermissions.map((rp) => rp.permission.code),
+        permissions,
+        requires2Fa: requiresTwoFactor(permissions),
         createdAt: role.createdAt,
         updatedAt: role.updatedAt,
       };
@@ -841,5 +893,127 @@ export class RoleService {
     });
 
     return activeAdminUsers.map((u: any) => u.userId);
+  }
+
+  /**
+   * Issues an onboarding invitation for a staff member within the school tenant.
+   * Disallows invitations for principal, student, and parent roles.
+   * Enforces the anti-escalation subset rule (actor must possess all permissions of target role).
+   * Dispatches email via Mailpit with fragment link (#token=...).
+   * Records audit in audit_logs with personal fields logged as "[CHANGED]".
+   */
+  async createStaffInvite(
+    schoolId: string,
+    actorUserId: string,
+    dto: CreateStaffInviteDto,
+    meta: { ip: string; userAgent?: string },
+  ) {
+    const FORBIDDEN_INVITE_ROLES = ["principal", "student", "parent"];
+
+    return this.prisma.withTenant(schoolId, async (tx) => {
+      // 1. Resolve role under tenant context
+      const role = await tx.role.findFirst({
+        where: { id: dto.roleId, schoolId, deletedAt: null },
+        include: {
+          rolePermissions: {
+            include: { permission: true },
+          },
+        },
+      });
+
+      if (!role) {
+        throw new NotFoundException("Role not found");
+      }
+
+      if (FORBIDDEN_INVITE_ROLES.includes(role.slug)) {
+        throw new ForbiddenException(`Invitations cannot be issued for ${role.slug} role.`);
+      }
+
+      // 2. Anti-escalation subset rule: actor must hold all permissions of target role
+      const actorPerms = new Set(await this.getEffectivePermissions(schoolId, actorUserId));
+      for (const rp of role.rolePermissions) {
+        const code = rp.permission?.code;
+        if (code && !actorPerms.has(code)) {
+          throw new ForbiddenException(
+            `Privilege escalation prevented: target role contains permission '${code}' which you do not possess`,
+          );
+        }
+      }
+
+      // 3. Resolve school for email notifications
+      const school = await tx.school.findFirst({
+        where: { id: schoolId, deletedAt: null },
+      });
+      if (!school) {
+        throw new NotFoundException("School not found");
+      }
+
+      const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
+
+      // 4. Generic response when email already exists to prevent enumeration
+      const existingUser = await tx.user.findFirst({
+        where: { schoolId, email: dto.email, deletedAt: null },
+      });
+      if (existingUser) {
+        return {
+          message: "If eligible, an invitation has been dispatched.",
+          email: dto.email,
+          expiresAt,
+        };
+      }
+
+      // 5. Generate compound token
+      const rawToken = this.tokenService.generateLifecycleToken();
+      const tokenHash = this.tokenService.hashToken(rawToken);
+      const compoundToken = this.tokenService.buildCompoundLifecycleToken(schoolId, rawToken);
+
+      // 6. Create invite record
+      const invite = await tx.schoolInvite.create({
+        data: {
+          schoolId,
+          roleId: role.id,
+          email: dto.email,
+          firstName: dto.firstName || null,
+          lastName: dto.lastName || null,
+          tokenHash,
+          invitedByUserId: actorUserId,
+          expiresAt,
+        },
+      });
+
+      // 7. Audit log in tenant audit_logs with personal fields as "[CHANGED]"
+      await this.sessionRepository.recordAuditLog({
+        schoolId,
+        actorId: actorUserId,
+        action: "TENANCY.INVITE_CREATE",
+        entityId: invite.id,
+        metadata: {
+          roleId: role.id,
+          roleSlug: role.slug,
+          email: "[CHANGED]",
+          firstName: "[CHANGED]",
+          lastName: "[CHANGED]",
+          fields: ["email", "firstName", "lastName"],
+          ipHmac: hmacHash(meta.ip || "127.0.0.1", this.hmacSecret),
+        },
+      });
+
+      // 8. Dispatch invite email with fragment link
+      await this.authEmailNotificationService.sendInviteEmail(
+        dto.email,
+        compoundToken,
+        school.name,
+        role.name,
+      );
+
+      return {
+        id: invite.id,
+        schoolId,
+        roleSlug: role.slug,
+        email: dto.email,
+        expiresAt,
+        message: "Invitation successfully dispatched.",
+      };
+    });
   }
 }

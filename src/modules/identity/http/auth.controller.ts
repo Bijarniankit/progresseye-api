@@ -35,6 +35,7 @@ import { Disable2FaDto, Disable2FaSchema } from "../dto/disable-2fa.dto";
 import { Enable2FaDto, Enable2FaSchema } from "../dto/enable-2fa.dto";
 import { FirstLoginPasswordDto, FirstLoginPasswordSchema } from "../dto/first-login-password.dto";
 import { ForgotPasswordDto, ForgotPasswordSchema } from "../dto/forgot-password.dto";
+import { JoinInviteDto, JoinInviteSchema } from "../dto/invite.dto";
 import { LoginDto, LoginSchema } from "../dto/login.dto";
 import { PasswordStrengthDto, PasswordStrengthSchema } from "../dto/password-strength.dto";
 import { RecoveryCodeVerifyDto, RecoveryCodeVerifySchema } from "../dto/recovery-code-verify.dto";
@@ -340,6 +341,45 @@ export class AuthController {
       user: result.user,
       refreshToken: isMobile ? result.compoundRefreshToken : undefined,
     };
+  }
+
+  @Post("invites/join")
+  @Public("Accept onboarding invitation and create account with single-use compound token")
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: "Accept invitation and create account" })
+  @ApiResponse({ status: 200, description: "Invitation accepted, account created" })
+  @ApiResponse({
+    status: 400,
+    description: "Invalid or expired invitation token, or weak password",
+  })
+  @ApiResponse({ status: 429, description: "Rate limit exceeded" })
+  async joinInvite(
+    @Body(new ZodValidationPipe(JoinInviteSchema)) dto: JoinInviteDto,
+    @Req() req: FastifyRequest,
+    @Res({ passthrough: true }) res: FastifyReply,
+  ) {
+    const isMobile =
+      req.headers["x-client-type"] === "mobile" || req.headers["X-Client-Type"] === "mobile";
+    const clientIp = req.ip || "127.0.0.1";
+    const userAgent = req.headers["user-agent"];
+
+    const result = await this.authService.joinInvite(dto, {
+      ip: clientIp,
+      userAgent,
+      isMobile,
+    });
+
+    if ("compoundRefreshToken" in result && result.compoundRefreshToken && !isMobile) {
+      res.setCookie("pe_refresh_token", result.compoundRefreshToken, {
+        path: "/api/v1/auth",
+        httpOnly: true,
+        secure: this.isProd,
+        sameSite: "lax",
+        maxAge: 30 * 24 * 60 * 60,
+      });
+    }
+
+    return result;
   }
 
   @Post("forgot-password")

@@ -6,11 +6,16 @@ import {
   NotFoundException,
   UnauthorizedException,
 } from "@nestjs/common";
-import { TenantContextService } from "../../../common/request-context/tenant-context.service";
+import {
+  SYSTEM_TENANT_ID,
+  SYSTEM_TENANT_SLUG,
+  TenantContextService,
+} from "../../../common/request-context/tenant-context.service";
 import { hmacHash } from "../../../common/utils/sanitization";
 import { AppConfigService } from "../../../config/config.service";
 import { AbusePreventionService } from "../domain/abuse-prevention.service";
 import { PasswordService } from "../domain/password.service";
+import { requiresTwoFactor } from "../domain/permissions.catalog";
 import { TokenService } from "../domain/token.service";
 import { TotpService } from "../domain/totp.service";
 import type { ChangePasswordDto } from "../dto/change-password.dto";
@@ -18,6 +23,7 @@ import type { Disable2FaDto } from "../dto/disable-2fa.dto";
 import type { Enable2FaDto } from "../dto/enable-2fa.dto";
 import type { FirstLoginPasswordDto } from "../dto/first-login-password.dto";
 import type { ForgotPasswordDto } from "../dto/forgot-password.dto";
+import type { JoinInviteDto } from "../dto/invite.dto";
 import type { LoginDto } from "../dto/login.dto";
 import type { RecoveryCodeVerifyDto } from "../dto/recovery-code-verify.dto";
 import type { RegenerateRecoveryCodesDto } from "../dto/regenerate-recovery-codes.dto";
@@ -77,9 +83,22 @@ export class AuthService {
     const slug = dto.schoolSlug.trim().toLowerCase();
     const email = dto.email.trim().toLowerCase();
 
+    // Refusal of system-platform slug on tenant auth endpoints (Item 21)
+    if (slug === SYSTEM_TENANT_SLUG) {
+      await this.passwordService.verifyDummy(dto.password);
+      await this.abusePreventionService.recordFailedLogin(meta.ip, email, SYSTEM_TENANT_ID);
+      this.logger.warn({
+        event: "platform_audit",
+        action: "AUTH.LOGIN_SYSTEM_SLUG_REFUSED",
+        schoolSlug: slug,
+        ipHmac: hmacHash(meta.ip, this.hmacSecret),
+      });
+      throw new UnauthorizedException("Invalid credentials.");
+    }
+
     // 1. Resolve school by slug (public read policy on schools)
     const school = await this.sessionRepository.findSchoolBySlug(slug);
-    if (!school) {
+    if (!school || school.id === SYSTEM_TENANT_ID) {
       // Timing-safe dummy check
       await this.passwordService.verifyDummy(dto.password);
       this.logger.warn({
@@ -234,6 +253,11 @@ export class AuthService {
     const { schoolId, rawToken } =
       this.tokenService.parseCompoundRefreshToken(compoundRefreshToken);
     this.tenantContext.validateTenantId(schoolId);
+
+    // Refusal of system tenant refresh token on tenant refresh endpoint (Item 21)
+    if (schoolId === SYSTEM_TENANT_ID) {
+      throw new UnauthorizedException("Invalid refresh token");
+    }
 
     const tokenHash = this.tokenService.hashToken(rawToken);
 
@@ -599,8 +623,16 @@ export class AuthService {
     await this.abusePreventionService.checkForgotPasswordRateLimit(meta.ip, email);
     await this.abusePreventionService.recordForgotPasswordAttempt(meta.ip, email);
 
+    // Refusal of system-platform slug on tenant auth endpoints (Item 21)
+    if (slug === SYSTEM_TENANT_SLUG) {
+      await this.passwordService.verifyDummy("dummy-pwd");
+      return {
+        message: "If an account matches that email, a password reset link has been sent.",
+      };
+    }
+
     const school = await this.sessionRepository.findSchoolBySlug(slug);
-    if (!school) {
+    if (!school || school.id === SYSTEM_TENANT_ID) {
       await this.passwordService.verifyDummy("dummy-pwd");
       return {
         message: "If an account matches that email, a password reset link has been sent.",
@@ -656,6 +688,9 @@ export class AuthService {
     await this.abusePreventionService.recordResetPasswordAttempt(meta.ip);
 
     const { schoolId, rawToken } = this.tokenService.parseCompoundLifecycleToken(dto.token);
+    if (schoolId === SYSTEM_TENANT_ID) {
+      throw new BadRequestException("Invalid or expired reset token.");
+    }
     const tokenHash = this.tokenService.hashToken(rawToken);
 
     const tokenRow = await this.sessionRepository.findPasswordResetToken(schoolId, tokenHash);
@@ -705,6 +740,9 @@ export class AuthService {
    */
   async verifyEmail(dto: VerifyEmailDto) {
     const { schoolId, rawToken } = this.tokenService.parseCompoundLifecycleToken(dto.token);
+    if (schoolId === SYSTEM_TENANT_ID) {
+      throw new BadRequestException("Invalid or expired verification token.");
+    }
     const tokenHash = this.tokenService.hashToken(rawToken);
 
     const tokenRow = await this.sessionRepository.findEmailVerificationToken(schoolId, tokenHash);
@@ -736,8 +774,15 @@ export class AuthService {
     await this.abusePreventionService.checkResendVerificationRateLimit(meta.ip, email);
     await this.abusePreventionService.recordResendVerificationAttempt(meta.ip, email);
 
+    // Refusal of system-platform slug on tenant auth endpoints (Item 21)
+    if (slug === SYSTEM_TENANT_SLUG) {
+      return {
+        message: "If an account matches that email, a verification link has been sent.",
+      };
+    }
+
     const school = await this.sessionRepository.findSchoolBySlug(slug);
-    if (!school) {
+    if (!school || school.id === SYSTEM_TENANT_ID) {
       return {
         message: "If an account matches that email, a verification link has been sent.",
       };
@@ -767,6 +812,159 @@ export class AuthService {
 
     return {
       message: "If an account matches that email, a verification link has been sent.",
+    };
+  }
+
+  /**
+   * Accepts an onboarding invitation, validates rate limits and token, creates user,
+   * assigns role, marks invite used, and records audit log.
+   * If role requires 2FA: returns temporary token with 2fa_setup_pending scope (NO session or refresh cookie).
+   * If role does not require 2FA: creates session and returns full session response.
+   */
+  async joinInvite(
+    dto: JoinInviteDto,
+    meta: { userAgent?: string; ip: string; isMobile: boolean },
+  ) {
+    // 1. Rate limiting & attempt cap
+    await this.abusePreventionService.checkInviteJoinRateLimit(meta.ip);
+    await this.abusePreventionService.recordInviteJoinAttempt(meta.ip);
+
+    // 2. Parse compound token <schoolId>.<rawToken>
+    const { schoolId, rawToken } = this.tokenService.parseCompoundLifecycleToken(dto.token);
+    this.tenantContext.validateTenantId(schoolId);
+
+    if (schoolId === SYSTEM_TENANT_ID) {
+      throw new BadRequestException("Invalid or expired invitation token.");
+    }
+
+    const tokenHash = this.tokenService.hashToken(rawToken);
+
+    // 3. Password validation (same policy as firstLoginPassword)
+    const policy = this.passwordService.validatePolicy(dto.password);
+    if (!policy.valid) {
+      throw new BadRequestException(
+        policy.message || "Password does not meet security requirements.",
+      );
+    }
+
+    const strength = this.passwordService.evaluateStrength(dto.password);
+    if (strength.score < 3) {
+      throw new BadRequestException("Password is too weak. Please choose a stronger password.");
+    }
+
+    // 4. Find valid invite record under tenant RLS
+    const invite = await this.sessionRepository.findSchoolInviteByTokenHash(schoolId, tokenHash);
+    if (
+      !invite ||
+      invite.usedAt !== null ||
+      invite.revokedAt !== null ||
+      invite.expiresAt < new Date()
+    ) {
+      throw new BadRequestException("Invalid or expired invitation token.");
+    }
+
+    // Check if user already exists
+    const existingUser = await this.sessionRepository.findUserByEmail(schoolId, invite.email);
+    if (existingUser) {
+      throw new BadRequestException("Invalid or expired invitation token.");
+    }
+
+    // 5. Hash password and create active user with email_verified_at set
+    const passwordHash = await this.passwordService.hash(dto.password);
+    const user = await this.sessionRepository.consumeInviteAndCreateUser({
+      schoolId,
+      inviteId: invite.id,
+      roleId: invite.roleId,
+      email: invite.email,
+      firstName: dto.firstName?.trim() || invite.firstName || "Staff",
+      lastName: dto.lastName?.trim() || invite.lastName || "Member",
+      passwordHash,
+    });
+
+    // 6. Record audit log with personal fields masked as "[CHANGED]"
+    await this.sessionRepository.recordAuditLog({
+      schoolId,
+      actorId: user.id,
+      action: "AUTH.INVITE_JOINED",
+      entityId: user.id,
+      metadata: {
+        inviteId: invite.id,
+        roleSlug: invite.role.slug,
+        email: "[CHANGED]",
+        firstName: "[CHANGED]",
+        lastName: "[CHANGED]",
+        fields: ["email", "firstName", "lastName"],
+        ipHmac: hmacHash(meta.ip, this.hmacSecret),
+      },
+    });
+
+    // 7. Check 2FA requirement
+    const rolePermissions = invite.role.rolePermissions.map((rp: any) => rp.permission?.code);
+    const needs2Fa = requiresTwoFactor(rolePermissions);
+
+    if (needs2Fa) {
+      // Issue temporary 2fa_setup_pending token (NO session, NO refresh cookie)
+      const { token: temporaryToken, expiresIn } =
+        await this.tokenService.createTemporaryTwoFactorSetupToken({
+          userId: user.id,
+          schoolId,
+        });
+
+      return {
+        requires2Fa: true,
+        temporaryToken,
+        expiresIn,
+        user: {
+          id: user.id,
+          email: user.email,
+          firstName: user.firstName,
+          lastName: user.lastName,
+          roles: [invite.role.name],
+          isTwoFactorEnabled: false,
+        },
+      };
+    }
+
+    // 8. If 2FA not required, issue full session
+    const rawRefreshToken = this.tokenService.generateRefreshToken();
+    const sessionTokenHash = this.tokenService.hashToken(rawRefreshToken);
+    const expiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000);
+
+    const session = await this.sessionRepository.createSession({
+      schoolId,
+      userId: user.id,
+      tokenHash: sessionTokenHash,
+      clientType: meta.isMobile ? "mobile" : "web",
+      userAgent: meta.userAgent,
+      ipAddress: meta.ip,
+      expiresAt,
+    });
+
+    const { token: accessToken, expiresIn } = await this.tokenService.createAccessToken({
+      userId: user.id,
+      schoolId,
+      sessionId: session.id,
+    });
+
+    const compoundRefreshToken = this.tokenService.buildCompoundRefreshToken(
+      schoolId,
+      rawRefreshToken,
+    );
+
+    return {
+      accessToken,
+      expiresIn,
+      tokenType: "Bearer",
+      compoundRefreshToken,
+      refreshToken: meta.isMobile ? compoundRefreshToken : undefined,
+      user: {
+        id: user.id,
+        email: user.email,
+        firstName: user.firstName,
+        lastName: user.lastName,
+        roles: [invite.role.name],
+        isTwoFactorEnabled: false,
+      },
     };
   }
 

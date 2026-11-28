@@ -119,6 +119,7 @@ describe("Phase 13a: Authorization & Role Designer E2E Suite", () => {
             lastName: "Alpha",
             passwordHash,
             isActive: true,
+            isTwoFactorEnabled: true,
           },
           {
             id: teacherAId,
@@ -147,6 +148,7 @@ describe("Phase 13a: Authorization & Role Designer E2E Suite", () => {
             lastName: "Beta",
             passwordHash,
             isActive: true,
+            isTwoFactorEnabled: true,
           },
         ],
       });
@@ -651,6 +653,7 @@ describe("Phase 13a: Authorization & Role Designer E2E Suite", () => {
           firstName: "Deact",
           lastName: "Target",
           isActive: true,
+          isTwoFactorEnabled: true,
         },
       });
 
@@ -807,6 +810,7 @@ describe("Phase 13a: Authorization & Role Designer E2E Suite", () => {
           firstName: "Sub",
           lastName: "Admin",
           isActive: true,
+          isTwoFactorEnabled: true,
         },
       });
 
@@ -875,6 +879,7 @@ describe("Phase 13a: Authorization & Role Designer E2E Suite", () => {
           firstName: "Admin",
           lastName: "Two",
           isActive: true,
+          isTwoFactorEnabled: true,
         },
       });
       await prisma.userRole.create({
@@ -1258,6 +1263,7 @@ describe("Phase 13a: Authorization & Role Designer E2E Suite", () => {
           firstName: "Temp",
           lastName: "User",
           isActive: true,
+          isTwoFactorEnabled: true,
         },
       });
 
@@ -1360,6 +1366,7 @@ describe("Phase 13a: Authorization & Role Designer E2E Suite", () => {
           firstName: "Redis",
           lastName: "DownTest",
           isActive: true,
+          isTwoFactorEnabled: true,
         },
       });
 
@@ -1445,6 +1452,7 @@ describe("Phase 13a: Authorization & Role Designer E2E Suite", () => {
           firstName: "Cleanup",
           lastName: "User",
           isActive: true,
+          isTwoFactorEnabled: true,
         },
       });
 
@@ -1510,6 +1518,54 @@ describe("Phase 13a: Authorization & Role Designer E2E Suite", () => {
         where: { schoolId: schoolCleanupId },
       });
       expect(totalRolesAfter).toBe(12);
+    });
+  });
+
+  describe("Phase 13b-2: 2FA Enforcement for Sensitive Roles", () => {
+    it("should reject requests with 403 TWO_FACTOR_REQUIRED when a principal lacks 2FA on protected route", async () => {
+      if (!dbAvailable) {
+        if (process.env.CI) throw new Error("Database is required in CI");
+        return;
+      }
+
+      // Create a principal without 2FA
+      const no2FaPrincipalId = uuidv7();
+      await prisma.user.create({
+        data: {
+          id: no2FaPrincipalId,
+          schoolId: schoolAId,
+          email: `no2fa-principal-${Date.now()}@alpha.com`,
+          firstName: "No2FA",
+          lastName: "Principal",
+          passwordHash: "dummy-hash",
+          isActive: true,
+          isTwoFactorEnabled: false,
+        },
+      });
+
+      const principalRole = await prisma.role.findFirst({
+        where: { schoolId: schoolAId, slug: "principal" },
+      });
+      await prisma.userRole.create({
+        data: {
+          schoolId: schoolAId,
+          userId: no2FaPrincipalId,
+          roleId: principalRole!.id,
+        },
+      });
+
+      const sess = await tokenService.createAccessToken({
+        userId: no2FaPrincipalId,
+        schoolId: schoolAId,
+        sessionId: `sess-${Date.now()}`,
+      });
+
+      const res = await request(app.getHttpServer())
+        .get("/api/v1/identity/roles")
+        .set("Authorization", `Bearer ${sess.token}`)
+        .expect(403);
+
+      expect(res.body.message ?? res.body.detail).toMatch(/TWO_FACTOR_REQUIRED/);
     });
   });
 });

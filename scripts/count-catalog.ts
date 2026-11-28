@@ -26,7 +26,7 @@ if (unknownCount > 0) {
   console.error(`FAILED: ${unknownCount} unknown codes found in SENSITIVE_PERMISSIONS`);
   process.exit(1);
 } else {
-  console.log("SUCCESS: All SENSITIVE_PERMISSIONS exist in the 43-permission catalog.");
+  console.log("SUCCESS: All SENSITIVE_PERMISSIONS exist in the 44-permission catalog.");
 }
 
 console.log("\n=== ROLE 2FA REQUIREMENT STATUS ===");
