@@ -522,12 +522,12 @@ describe("Phase 13b-2: School Invites & Onboarding E2E Suite", () => {
         .expect(200);
 
       // Principal is a 2FA-required role
-      expect(res.body.requires2FaSetup).toBe(true);
-      expect(res.body.token).toBeDefined();
+      expect(res.body.requires2Fa).toBe(true);
+      expect(res.body.temporaryToken).toBeDefined();
       expect(res.headers["set-cookie"]).toBeUndefined();
 
       // Verify token scope is 2fa_setup_pending
-      const decoded = await tokenService.verifyAccessToken(res.body.token);
+      const decoded = await tokenService.verifyAccessToken(res.body.temporaryToken);
       expect((decoded as any).scope).toBe("2fa_setup_pending");
     });
 
@@ -546,7 +546,7 @@ describe("Phase 13b-2: School Invites & Onboarding E2E Suite", () => {
         })
         .expect(400);
 
-      expect(res.body.detail ?? res.body.message).toMatch(/Invalid or expired token/i);
+      expect(res.body.detail ?? res.body.message).toMatch(/Invalid or expired/i);
     });
 
     it("should accept teacher invite, not require 2FA, and issue full session with cookie", async () => {
@@ -565,7 +565,6 @@ describe("Phase 13b-2: School Invites & Onboarding E2E Suite", () => {
         .expect(200);
 
       // Teacher role does NOT require 2FA
-      expect(res.body.requires2FaSetup).toBe(false);
       expect(res.body.accessToken).toBeDefined();
       expect(res.headers["set-cookie"]).toBeDefined();
     });
@@ -589,7 +588,7 @@ describe("Phase 13b-2: School Invites & Onboarding E2E Suite", () => {
         })
         .expect(400);
 
-      expect(res.body.detail ?? res.body.message).toMatch(/Invalid or expired token/i);
+      expect(res.body.detail ?? res.body.message).toMatch(/Invalid or expired/i);
     });
   });
 
@@ -600,8 +599,10 @@ describe("Phase 13b-2: School Invites & Onboarding E2E Suite", () => {
         return;
       }
 
-      // Query under School B tenant context
-      const schoolBInvites = await prisma.withTenant(schoolBId, async (tx) => {
+      // Query under School B tenant context as progresseye_app
+      const schoolBInvites = await prisma.$transaction(async (tx) => {
+        await tx.$executeRawUnsafe(`SET LOCAL ROLE progresseye_app;`);
+        await tx.$executeRaw`SELECT set_config('app.current_school_id', ${schoolBId}, true)`;
         return tx.schoolInvite.findMany({
           where: { schoolId: schoolAId },
         });

@@ -1375,8 +1375,7 @@ describe("Phase 13a: Authorization & Role Designer E2E Suite", () => {
       });
 
       // 2. Mock redisService.getClient to return null (Redis down / disconnected)
-      const realGetClient = redisService.getClient.bind(redisService);
-      jest.spyOn(redisService, "getClient").mockReturnValue(null as any);
+      const redisSpy = jest.spyOn(redisService, "getClient").mockReturnValue(null as any);
 
       try {
         // 3. Attempt to assign role: must fail (500) because evictUser throws when Redis is down
@@ -1400,7 +1399,7 @@ describe("Phase 13a: Authorization & Role Designer E2E Suite", () => {
         });
         expect(assignment).toBeNull();
       } finally {
-        jest.spyOn(redisService, "getClient").mockImplementation(realGetClient);
+        redisSpy.mockRestore();
         await prisma.userRole
           .deleteMany({
             where: { schoolId: schoolAId, userId: testUserId },
