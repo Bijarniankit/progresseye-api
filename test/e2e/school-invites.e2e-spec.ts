@@ -110,18 +110,20 @@ describe("Phase 13b-2: School Invites & Onboarding E2E Suite", () => {
         },
       });
 
-      const platformAdminRole = await prisma.role.upsert({
-        where: { id: "018f0000-0000-7000-8000-000000000099" },
-        update: {},
-        create: {
-          id: "018f0000-0000-7000-8000-000000000099",
-          schoolId: SYSTEM_TENANT_ID,
-          name: "Platform Administrator",
-          slug: "platform_admin",
-          description: "Global platform root administrator",
-          isSystem: true,
-        },
+      let platformAdminRole = await prisma.role.findFirst({
+        where: { schoolId: SYSTEM_TENANT_ID, slug: "platform_admin" },
       });
+      if (!platformAdminRole) {
+        platformAdminRole = await prisma.role.create({
+          data: {
+            schoolId: SYSTEM_TENANT_ID,
+            name: "Platform Administrator",
+            slug: "platform_admin",
+            description: "Global platform root administrator",
+            isSystem: true,
+          },
+        });
+      }
 
       const platformPerms = await prisma.permission.findMany({
         where: { module: "platform" },

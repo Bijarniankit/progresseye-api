@@ -1528,6 +1528,8 @@ describe("Phase 13a: Authorization & Role Designer E2E Suite", () => {
         return;
       }
 
+      await prisma.$executeRaw`SELECT set_config('app.current_school_id', ${schoolAId}, true)`;
+
       // Create a principal without 2FA
       const no2FaPrincipalId = uuidv7();
       await prisma.user.create({
