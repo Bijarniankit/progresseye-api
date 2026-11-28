@@ -27,7 +27,7 @@ describe("Phase 13b-2: School Invites & Onboarding E2E Suite", () => {
   let emailNotificationService: AuthEmailNotificationService;
   let dbAvailable = false;
 
-  const platformAdminUserId = uuidv7();
+  let platformAdminUserId = uuidv7();
   const schoolAId = uuidv7();
   const schoolBId = uuidv7();
   const principalAUserId = uuidv7();
@@ -147,21 +147,30 @@ describe("Phase 13b-2: School Invites & Onboarding E2E Suite", () => {
       }
 
       await prisma.$executeRaw`SELECT set_config('app.current_school_id', ${SYSTEM_TENANT_ID}, true)`;
-      await prisma.user.upsert({
-        where: { id: platformAdminUserId },
-        update: { isActive: true, isTwoFactorEnabled: true },
-        create: {
-          id: platformAdminUserId,
-          schoolId: SYSTEM_TENANT_ID,
-          email: "superadmin@progresseye.internal",
-          passwordHash: "dummy-hash",
-          firstName: "Platform",
-          lastName: "Admin",
-          isActive: true,
-          mustChangePassword: false,
-          isTwoFactorEnabled: true,
-        },
+      const existingSuperadmin = await prisma.user.findFirst({
+        where: { schoolId: SYSTEM_TENANT_ID, email: "superadmin@progresseye.internal" },
       });
+      if (existingSuperadmin) {
+        platformAdminUserId = existingSuperadmin.id;
+        await prisma.user.update({
+          where: { id: platformAdminUserId },
+          data: { isActive: true, isTwoFactorEnabled: true },
+        });
+      } else {
+        await prisma.user.create({
+          data: {
+            id: platformAdminUserId,
+            schoolId: SYSTEM_TENANT_ID,
+            email: "superadmin@progresseye.internal",
+            passwordHash: "dummy-hash",
+            firstName: "Platform",
+            lastName: "Admin",
+            isActive: true,
+            mustChangePassword: false,
+            isTwoFactorEnabled: true,
+          },
+        });
+      }
 
       await prisma.userRole.upsert({
         where: {
@@ -214,6 +223,7 @@ describe("Phase 13b-2: School Invites & Onboarding E2E Suite", () => {
       });
 
       // Users for School A
+      await prisma.$executeRaw`SELECT set_config('app.current_school_id', ${schoolAId}, true)`;
       await prisma.user.createMany({
         data: [
           {

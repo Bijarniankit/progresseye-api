@@ -1528,46 +1528,37 @@ describe("Phase 13a: Authorization & Role Designer E2E Suite", () => {
         return;
       }
 
+      // Temporarily disable 2FA for principalA
       await prisma.$executeRaw`SELECT set_config('app.current_school_id', ${schoolAId}, true)`;
-
-      // Create a principal without 2FA
-      const no2FaPrincipalId = uuidv7();
-      await prisma.user.create({
-        data: {
-          id: no2FaPrincipalId,
-          schoolId: schoolAId,
-          email: `no2fa-principal-${Date.now()}@alpha.com`,
-          firstName: "No2FA",
-          lastName: "Principal",
-          passwordHash: "dummy-hash",
-          isActive: true,
-          isTwoFactorEnabled: false,
-        },
+      await prisma.user.update({
+        where: { id: principalAId },
+        data: { isTwoFactorEnabled: false },
       });
+      // Flush Redis permission cache so PoliciesGuard re-evaluates
+      await redisService
+        .getClient()
+        ?.flushall()
+        .catch(() => {});
 
-      const principalRole = await prisma.role.findFirst({
-        where: { schoolId: schoolAId, slug: "principal" },
-      });
-      await prisma.userRole.create({
-        data: {
-          schoolId: schoolAId,
-          userId: no2FaPrincipalId,
-          roleId: principalRole!.id,
-        },
-      });
+      try {
+        const res = await request(app.getHttpServer())
+          .get("/api/v1/identity/roles")
+          .set("Authorization", `Bearer ${principalAToken}`)
+          .expect(403);
 
-      const sess = await tokenService.createAccessToken({
-        userId: no2FaPrincipalId,
-        schoolId: schoolAId,
-        sessionId: `sess-${Date.now()}`,
-      });
-
-      const res = await request(app.getHttpServer())
-        .get("/api/v1/identity/roles")
-        .set("Authorization", `Bearer ${sess.token}`)
-        .expect(403);
-
-      expect(res.body.message ?? res.body.detail).toMatch(/TWO_FACTOR_REQUIRED/);
+        expect(res.body.message ?? res.body.detail).toMatch(/TWO_FACTOR_REQUIRED/);
+      } finally {
+        // Restore 2FA for principalA
+        await prisma.$executeRaw`SELECT set_config('app.current_school_id', ${schoolAId}, true)`;
+        await prisma.user.update({
+          where: { id: principalAId },
+          data: { isTwoFactorEnabled: true },
+        });
+        await redisService
+          .getClient()
+          ?.flushall()
+          .catch(() => {});
+      }
     });
   });
 });
