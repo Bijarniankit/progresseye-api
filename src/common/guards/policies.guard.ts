@@ -105,7 +105,8 @@ export class PoliciesGuard implements CanActivate {
           throw new ForbiddenException({
             statusCode: 403,
             code: "TWO_FACTOR_REQUIRED",
-            message: "Two-factor authentication enrollment is mandatory for your role privileges.",
+            message:
+              "TWO_FACTOR_REQUIRED: Two-factor authentication enrollment is mandatory for your role privileges.",
           });
         }
       }

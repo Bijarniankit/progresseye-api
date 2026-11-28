@@ -1545,7 +1545,7 @@ describe("Phase 13a: Authorization & Role Designer E2E Suite", () => {
           .set("Authorization", `Bearer ${principalAToken}`)
           .expect(403);
 
-        expect(res.body.message ?? res.body.detail).toMatch(/TWO_FACTOR_REQUIRED/);
+        expect(res.body.detail ?? res.body.message).toMatch(/TWO_FACTOR_REQUIRED/);
       } finally {
         // Restore 2FA for principalA
         await prisma.$executeRaw`SELECT set_config('app.current_school_id', ${schoolAId}, true)`;
