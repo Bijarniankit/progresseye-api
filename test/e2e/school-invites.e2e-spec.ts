@@ -1,6 +1,7 @@
 import fastifyCookie from "@fastify/cookie";
 import { FastifyAdapter, type NestFastifyApplication } from "@nestjs/platform-fastify";
 import { Test, type TestingModule } from "@nestjs/testing";
+import { PrismaClient } from "@prisma/client";
 import * as argon2 from "argon2";
 import { Logger } from "nestjs-pino";
 import request from "supertest";
@@ -41,6 +42,17 @@ describe("Phase 13b-2: School Invites & Onboarding E2E Suite", () => {
 
   let capturedPrincipalCompoundToken = "";
   let capturedTeacherCompoundToken = "";
+
+  const dbUrlStr = process.env.DATABASE_URL ?? "postgresql://postgres@localhost:5432/test_db";
+  const urlObj = new URL(dbUrlStr);
+  const host = urlObj.hostname;
+  const port = urlObj.port || "5432";
+  const dbName = urlObj.pathname.replace(/^\//, "");
+  const appSecret = process.env.APP_ROLE_SECRET ?? "";
+  const appAuth = appSecret ? `:${appSecret}` : "";
+  const appDbUrl =
+    process.env.APP_DATABASE_URL ??
+    `postgresql://progresseye_app${appAuth}@${host}:${port}/${dbName}`;
 
   beforeAll(async () => {
     const moduleFixture: TestingModule = await Test.createTestingModule({
@@ -599,16 +611,28 @@ describe("Phase 13b-2: School Invites & Onboarding E2E Suite", () => {
         return;
       }
 
-      // Query under School B tenant context as progresseye_app
-      const schoolBInvites = await prisma.$transaction(async (tx) => {
-        await tx.$executeRawUnsafe(`SET LOCAL ROLE progresseye_app;`);
-        await tx.$executeRaw`SELECT set_config('app.current_school_id', ${schoolBId}, true)`;
-        return tx.schoolInvite.findMany({
-          where: { schoolId: schoolAId },
-        });
+      const appPrisma = new PrismaClient({
+        datasources: { db: { url: appDbUrl } },
       });
+      await appPrisma.$connect();
 
-      expect(schoolBInvites).toHaveLength(0);
+      try {
+        // Query under School B tenant context on progresseye_app (NOBYPASSRLS)
+        const schoolBInvites = await appPrisma.$transaction(async (tx) => {
+          await tx.$executeRaw`SELECT set_config('app.current_school_id', ${schoolBId}, true)`;
+          return tx.schoolInvite.findMany({
+            where: { schoolId: schoolAId },
+          });
+        });
+
+        expect(schoolBInvites).toHaveLength(0);
+
+        // Fail-closed verification: when app.current_school_id is unset
+        const unsetContextInvites = await appPrisma.schoolInvite.findMany();
+        expect(unsetContextInvites).toHaveLength(0);
+      } finally {
+        await appPrisma.$disconnect();
+      }
     });
   });
 });

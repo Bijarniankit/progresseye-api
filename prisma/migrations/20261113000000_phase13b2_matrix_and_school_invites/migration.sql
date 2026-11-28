@@ -36,15 +36,9 @@ ALTER TABLE "school_invites" ENABLE ROW LEVEL SECURITY;
 ALTER TABLE "school_invites" FORCE ROW LEVEL SECURITY;
 
 CREATE POLICY "school_invites_tenant_isolation" ON "school_invites"
-    AS RESTRICTIVE
     FOR ALL
-    TO progresseye_app, progresseye_ro
-    USING (
-        school_id = NULLIF(current_setting('app.current_school_id', true), '')::uuid
-    )
-    WITH CHECK (
-        school_id = NULLIF(current_setting('app.current_school_id', true), '')::uuid
-    );
+    USING (school_id = COALESCE(NULLIF(current_setting('app.current_school_id', true), ''), '00000000-0000-0000-0000-000000000000')::uuid)
+    WITH CHECK (school_id = COALESCE(NULLIF(current_setting('app.current_school_id', true), ''), '00000000-0000-0000-0000-000000000000')::uuid);
 
 ALTER TABLE "school_invites" OWNER TO progresseye_owner;
 GRANT SELECT, INSERT, UPDATE, DELETE ON "school_invites" TO progresseye_app;
