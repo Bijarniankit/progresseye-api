@@ -426,7 +426,7 @@ model SchoolInvite {
   id              String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   schoolId        String    @map("school_id") @db.Uuid
   roleId          String    @map("role_id") @db.Uuid
-  email           String
+  email           String    @db.Citext
   firstName       String?   @map("first_name")
   lastName        String?   @map("last_name")
   tokenHash       String    @unique @map("token_hash")

@@ -181,6 +181,7 @@ describe("PoliciesGuard", () => {
         "/api/v1/auth/2fa/setup",
         "/api/v1/auth/2fa/enable",
         "/api/v1/auth/sessions",
+        "/api/v1/auth/sessions/sess-123",
         "/api/v1/auth/logout",
       ];
 
@@ -192,6 +193,21 @@ describe("PoliciesGuard", () => {
 
         const allowed = await guard.canActivate(context);
         expect(allowed).toBe(true);
+      }
+
+      const nonExemptUrls = [
+        "/api/v1/auth/logout-all",
+        "/api/v1/auth/2fa/recovery/regenerate",
+        "/api/v1/identity/users/me/effective-permissions",
+      ];
+
+      for (const url of nonExemptUrls) {
+        const context = createMockContext({
+          url,
+          user: { userId: "principal-1", schoolId: "school-1", sessionId: "sess-1" },
+        });
+
+        await expect(guard.canActivate(context)).rejects.toThrow(ForbiddenException);
       }
     });
   });

@@ -7,7 +7,7 @@ CREATE TABLE "school_invites" (
     "id" UUID NOT NULL DEFAULT gen_random_uuid(),
     "school_id" UUID NOT NULL,
     "role_id" UUID NOT NULL,
-    "email" TEXT NOT NULL,
+    "email" CITEXT NOT NULL,
     "first_name" TEXT,
     "last_name" TEXT,
     "token_hash" TEXT NOT NULL,
@@ -41,7 +41,7 @@ CREATE POLICY "school_invites_tenant_isolation" ON "school_invites"
     WITH CHECK (school_id = COALESCE(NULLIF(current_setting('app.current_school_id', true), ''), '00000000-0000-0000-0000-000000000000')::uuid);
 
 ALTER TABLE "school_invites" OWNER TO progresseye_owner;
-GRANT SELECT, INSERT, UPDATE, DELETE ON "school_invites" TO progresseye_app;
+GRANT SELECT, INSERT, UPDATE ON "school_invites" TO progresseye_app;
 GRANT SELECT ON "school_invites" TO progresseye_ro, progresseye_owner;
 
 -- 3. Canonical Permission Catalog update: add finance.payment.pay
@@ -63,20 +63,19 @@ DECLARE
     v_pay_perm_id UUID;
     v_record_perm_id UUID;
     v_student_read_perm_id UUID;
-    v_role_id UUID;
 BEGIN
     SELECT id INTO v_pay_perm_id FROM permissions WHERE code = 'finance.payment.pay';
     SELECT id INTO v_record_perm_id FROM permissions WHERE code = 'finance.payment.record';
     SELECT id INTO v_student_read_perm_id FROM permissions WHERE code = 'people.student.read';
 
-    PERFORM set_config('app.current_school_id', '', false);
+    PERFORM set_config('app.current_school_id', '', true);
 
     FOR r IN (
         SELECT s.id AS school_id
         FROM schools s
         WHERE s.id <> '00000000-0000-0000-0000-000000000001'::uuid
     ) LOOP
-        PERFORM set_config('app.current_school_id', r.school_id::text, false);
+        PERFORM set_config('app.current_school_id', r.school_id::text, true);
 
         -- 4a. Update Parent role: remove finance.payment.record, add finance.payment.pay
         SELECT id INTO v_parent_role_id FROM roles WHERE school_id = r.school_id AND slug = 'parent';
@@ -95,15 +94,16 @@ BEGIN
 
         -- 4b. Trim people.student.read from librarian, transport_manager, hostel_warden, nurse, counselor
         IF v_student_read_perm_id IS NOT NULL THEN
-            FOR v_role_id IN (
-                SELECT id FROM roles
-                WHERE school_id = r.school_id AND slug IN ('librarian', 'transport_manager', 'hostel_warden', 'nurse', 'counselor')
-            ) LOOP
-                DELETE FROM role_permissions
-                WHERE school_id = r.school_id AND role_id = v_role_id AND permission_id = v_student_read_perm_id;
-            END LOOP;
+            DELETE FROM role_permissions
+            WHERE school_id = r.school_id
+              AND permission_id = v_student_read_perm_id
+              AND role_id IN (
+                  SELECT id FROM roles
+                  WHERE school_id = r.school_id
+                    AND slug IN ('librarian', 'transport_manager', 'hostel_warden', 'nurse', 'counselor')
+              );
         END IF;
     END LOOP;
 
-    PERFORM set_config('app.current_school_id', '', false);
+    PERFORM set_config('app.current_school_id', '', true);
 END $$;

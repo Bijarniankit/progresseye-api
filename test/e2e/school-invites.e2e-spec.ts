@@ -15,6 +15,7 @@ import { PrismaService } from "../../src/infra/prisma/prisma.service";
 import { RedisService } from "../../src/infra/redis/redis.service";
 import { RoleService } from "../../src/modules/identity/application/role.service";
 import { TokenService } from "../../src/modules/identity/domain/token.service";
+import { TotpService } from "../../src/modules/identity/domain/totp.service";
 import { AuthEmailNotificationService } from "../../src/modules/identity/infra/auth-email-notification.service";
 
 jest.setTimeout(45000);
@@ -24,6 +25,7 @@ describe("Phase 13b-2: School Invites & Onboarding E2E Suite", () => {
   let prisma: PrismaService;
   let roleService: RoleService;
   let tokenService: TokenService;
+  let totpService: TotpService;
   let redisService: RedisService;
   let emailNotificationService: AuthEmailNotificationService;
   let dbAvailable = false;
@@ -42,6 +44,7 @@ describe("Phase 13b-2: School Invites & Onboarding E2E Suite", () => {
 
   let capturedPrincipalCompoundToken = "";
   let capturedTeacherCompoundToken = "";
+  let capturedAccountantCompoundToken = "";
 
   const dbUrlStr = process.env.DATABASE_URL ?? "postgresql://postgres@localhost:5432/test_db";
   const urlObj = new URL(dbUrlStr);
@@ -70,6 +73,7 @@ describe("Phase 13b-2: School Invites & Onboarding E2E Suite", () => {
     prisma = moduleFixture.get<PrismaService>(PrismaService);
     roleService = moduleFixture.get<RoleService>(RoleService);
     tokenService = moduleFixture.get<TokenService>(TokenService);
+    totpService = moduleFixture.get<TotpService>(TotpService);
     redisService = moduleFixture.get<RedisService>(RedisService);
     emailNotificationService = moduleFixture.get<AuthEmailNotificationService>(
       AuthEmailNotificationService,
@@ -83,6 +87,8 @@ describe("Phase 13b-2: School Invites & Onboarding E2E Suite", () => {
           capturedPrincipalCompoundToken = token;
         } else if (roleName === "Teacher") {
           capturedTeacherCompoundToken = token;
+        } else if (roleName === "Accountant") {
+          capturedAccountantCompoundToken = token;
         }
       });
 
@@ -246,7 +252,7 @@ describe("Phase 13b-2: School Invites & Onboarding E2E Suite", () => {
             firstName: "Principal",
             lastName: "Alpha",
             isActive: true,
-            isTwoFactorEnabled: true,
+            isTwoFactorEnabled: false,
           },
           {
             id: teacherAUserId,
@@ -313,6 +319,21 @@ describe("Phase 13b-2: School Invites & Onboarding E2E Suite", () => {
 
     await app.init();
     await app.getHttpAdapter().getInstance().ready();
+
+    if (dbAvailable) {
+      // Real 2FA enrolment for principalA (no bypass flag)
+      const setupRes = await request(app.getHttpServer())
+        .post("/api/v1/auth/2fa/setup")
+        .set("Authorization", `Bearer ${principalAToken}`)
+        .send({})
+        .expect(200);
+      const code = totpService.generateCode(setupRes.body.secret);
+      await request(app.getHttpServer())
+        .post("/api/v1/auth/2fa/enable")
+        .set("Authorization", `Bearer ${principalAToken}`)
+        .send({ code })
+        .expect(200);
+    }
   });
 
   afterAll(async () => {
@@ -601,6 +622,265 @@ describe("Phase 13b-2: School Invites & Onboarding E2E Suite", () => {
         .expect(400);
 
       expect(res.body.detail ?? res.body.message).toMatch(/Invalid or expired/i);
+    });
+
+    it("should reject expired invite token (400)", async () => {
+      if (!dbAvailable) {
+        if (process.env.CI) throw new Error("Database is required in CI");
+        return;
+      }
+
+      const teacherRoleA = await prisma.role.findFirst({
+        where: { schoolId: schoolAId, slug: "teacher" },
+      });
+      const rawToken = tokenService.generateLifecycleToken();
+      const tokenHash = tokenService.hashToken(rawToken);
+      const expiredCompoundToken = tokenService.buildCompoundLifecycleToken(schoolAId, rawToken);
+
+      await prisma.$executeRaw`SELECT set_config('app.current_school_id', ${schoolAId}, true)`;
+      await prisma.schoolInvite.create({
+        data: {
+          schoolId: schoolAId,
+          roleId: teacherRoleA!.id,
+          email: "expired-teacher@alpha.test",
+          tokenHash,
+          invitedByUserId: principalAUserId,
+          expiresAt: new Date(Date.now() - 60 * 1000),
+        },
+      });
+
+      const res = await request(app.getHttpServer())
+        .post("/api/v1/auth/invites/join")
+        .set("X-Forwarded-For", "198.51.100.110")
+        .send({
+          token: expiredCompoundToken,
+          password: "ValidStrongPassword123!",
+        })
+        .expect(400);
+
+      expect(res.body.detail ?? res.body.message).toMatch(/Invalid or expired/i);
+    });
+
+    it("should enforce password policy on join (reject short/weak password with 400)", async () => {
+      if (!dbAvailable) {
+        if (process.env.CI) throw new Error("Database is required in CI");
+        return;
+      }
+
+      const res = await request(app.getHttpServer())
+        .post("/api/v1/auth/invites/join")
+        .set("X-Forwarded-For", "198.51.100.111")
+        .send({
+          token: `${schoolAId}.abcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890`,
+          password: "short",
+        })
+        .expect(400);
+
+      expect(res.body.detail ?? res.body.message).toBeDefined();
+    });
+
+    it("should return generic response when email already exists on platform and staff invite routes", async () => {
+      if (!dbAvailable) {
+        if (process.env.CI) throw new Error("Database is required in CI");
+        return;
+      }
+
+      // Platform invite for already-existing principal email in School A
+      const platRes = await request(app.getHttpServer())
+        .post(`/api/v1/platform/schools/${schoolAId}/invites`)
+        .set("Authorization", `Bearer ${platformAdminToken}`)
+        .set("X-Forwarded-For", "198.51.100.112")
+        .send({
+          email: "principal@alpha.test",
+          firstName: "Existing",
+          lastName: "Principal",
+        })
+        .expect(201);
+      expect(platRes.body.message).toMatch(/If eligible, an invitation has been dispatched/i);
+
+      // Principal invite for already-existing teacher email in School A
+      const teacherRoleA = await prisma.role.findFirst({
+        where: { schoolId: schoolAId, slug: "teacher" },
+      });
+      const staffRes = await request(app.getHttpServer())
+        .post("/api/v1/identity/invites")
+        .set("Authorization", `Bearer ${principalAToken}`)
+        .set("X-Forwarded-For", "198.51.100.113")
+        .send({
+          email: "teacher@alpha.test",
+          roleId: teacherRoleA!.id,
+        })
+        .expect(201);
+      expect(staffRes.body.message).toMatch(/If eligible, an invitation has been dispatched/i);
+    });
+
+    it("should enforce attempt cap and rate limit on POST /api/v1/auth/invites/join (429)", async () => {
+      if (!dbAvailable) {
+        if (process.env.CI) throw new Error("Database is required in CI");
+        return;
+      }
+
+      const rateLimitIp = "198.51.100.250";
+      const dummyToken = `${schoolAId}.0000000000000000000000000000000000000000000000000000000000000000`;
+
+      for (let i = 0; i < 10; i++) {
+        await request(app.getHttpServer())
+          .post("/api/v1/auth/invites/join")
+          .set("X-Forwarded-For", rateLimitIp)
+          .send({
+            token: dummyToken,
+            password: "ValidStrongPassword123!",
+          })
+          .expect(400);
+      }
+
+      const res429 = await request(app.getHttpServer())
+        .post("/api/v1/auth/invites/join")
+        .set("X-Forwarded-For", rateLimitIp)
+        .send({
+          token: dummyToken,
+          password: "ValidStrongPassword123!",
+        })
+        .expect(429);
+
+      expect(res429.body.detail ?? res429.body.message).toMatch(/Too many/i);
+    });
+
+    it("should accept accountant invite (2FA-required), restrict 2fa_setup_pending to setup/enable only, reject on other routes and refresh, and issue full session on enable2Fa", async () => {
+      if (!dbAvailable) {
+        if (process.env.CI) throw new Error("Database is required in CI");
+        return;
+      }
+
+      const accountantRoleA = await prisma.role.findFirst({
+        where: { schoolId: schoolAId, slug: "accountant" },
+      });
+
+      await request(app.getHttpServer())
+        .post("/api/v1/identity/invites")
+        .set("Authorization", `Bearer ${principalAToken}`)
+        .set("X-Forwarded-For", "198.51.100.114")
+        .send({
+          email: "new-accountant@alpha.test",
+          roleId: accountantRoleA!.id,
+          firstName: "New",
+          lastName: "Accountant",
+        })
+        .expect(201);
+
+      expect(capturedAccountantCompoundToken).toBeTruthy();
+
+      // 1. Join returns 2fa_setup_pending token and NO refresh cookie
+      const joinRes = await request(app.getHttpServer())
+        .post("/api/v1/auth/invites/join")
+        .set("X-Forwarded-For", "198.51.100.115")
+        .send({
+          token: capturedAccountantCompoundToken,
+          password: "AccountantPassword123!",
+        })
+        .expect(200);
+
+      expect(joinRes.body.requires2Fa).toBe(true);
+      const setupPendingToken = joinRes.body.temporaryToken;
+      expect(setupPendingToken).toBeDefined();
+      expect(joinRes.headers["set-cookie"]).toBeUndefined();
+
+      // 2. 2fa_setup_pending rejected (403) on other routes and rejected by refresh (401)
+      await request(app.getHttpServer())
+        .get("/api/v1/auth/me")
+        .set("Authorization", `Bearer ${setupPendingToken}`)
+        .expect(403);
+
+      await request(app.getHttpServer())
+        .get("/api/v1/identity/roles")
+        .set("Authorization", `Bearer ${setupPendingToken}`)
+        .expect(403);
+
+      await request(app.getHttpServer())
+        .post("/api/v1/auth/logout-all")
+        .set("Authorization", `Bearer ${setupPendingToken}`)
+        .send({})
+        .expect(403);
+
+      await request(app.getHttpServer())
+        .post("/api/v1/auth/refresh")
+        .send({ refreshToken: setupPendingToken })
+        .expect(401);
+
+      // 3. Allowed on POST /api/v1/auth/2fa/setup
+      const setupRes = await request(app.getHttpServer())
+        .post("/api/v1/auth/2fa/setup")
+        .set("Authorization", `Bearer ${setupPendingToken}`)
+        .send({})
+        .expect(200);
+      expect(setupRes.body.secret).toBeDefined();
+
+      // 4. Allowed on POST /api/v1/auth/2fa/enable and issues full session + refresh cookie
+      const code = totpService.generateCode(setupRes.body.secret);
+      const enableRes = await request(app.getHttpServer())
+        .post("/api/v1/auth/2fa/enable")
+        .set("Authorization", `Bearer ${setupPendingToken}`)
+        .send({ code })
+        .expect(200);
+
+      expect(enableRes.body.accessToken).toBeDefined();
+      expect(enableRes.body.recoveryCodes).toBeDefined();
+      expect(enableRes.headers["set-cookie"]).toBeDefined();
+    });
+  });
+
+  describe("Invite Route Access Controls (Denied Roles & Cross-School)", () => {
+    it("POST /api/v1/platform/schools/:id/invites: rejects tenant principal with 403", async () => {
+      if (!dbAvailable) {
+        if (process.env.CI) throw new Error("Database is required in CI");
+        return;
+      }
+
+      await request(app.getHttpServer())
+        .post(`/api/v1/platform/schools/${schoolAId}/invites`)
+        .set("Authorization", `Bearer ${principalAToken}`)
+        .set("X-Forwarded-For", "198.51.100.116")
+        .send({
+          email: "blocked-principal@alpha.test",
+        })
+        .expect(403);
+    });
+
+    it("POST /api/v1/identity/invites: rejects student without tenancy.invite.create (403) and rejects other-school roleId (404)", async () => {
+      if (!dbAvailable) {
+        if (process.env.CI) throw new Error("Database is required in CI");
+        return;
+      }
+
+      const teacherRoleA = await prisma.role.findFirst({
+        where: { schoolId: schoolAId, slug: "teacher" },
+      });
+
+      await request(app.getHttpServer())
+        .post("/api/v1/identity/invites")
+        .set("Authorization", `Bearer ${studentAToken}`)
+        .set("X-Forwarded-For", "198.51.100.117")
+        .send({
+          email: "student-attempt@alpha.test",
+          roleId: teacherRoleA!.id,
+        })
+        .expect(403);
+
+      // Other-school roleId
+      await roleService.seedBuiltInRolesForSchool(schoolBId);
+      const teacherRoleB = await prisma.role.findFirst({
+        where: { schoolId: schoolBId, slug: "teacher" },
+      });
+
+      await request(app.getHttpServer())
+        .post("/api/v1/identity/invites")
+        .set("Authorization", `Bearer ${principalAToken}`)
+        .set("X-Forwarded-For", "198.51.100.118")
+        .send({
+          email: "cross-school@alpha.test",
+          roleId: teacherRoleB!.id,
+        })
+        .expect(404);
     });
   });
 

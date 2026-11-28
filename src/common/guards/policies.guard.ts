@@ -37,19 +37,12 @@ export class PoliciesGuard implements CanActivate {
     if (!url) return false;
     const path = url.split("?")[0] || "";
     if (
-      path.startsWith("/api/v1/auth/2fa/setup") ||
-      path.startsWith("/api/v1/auth/2fa/enable") ||
-      path.startsWith("/api/v1/auth/2fa/recovery/regenerate") ||
-      path.startsWith("/api/v1/platform/auth/2fa/setup") ||
-      path.startsWith("/api/v1/platform/auth/2fa/enable") ||
-      path.startsWith("/api/v1/platform/auth/2fa/verify")
+      path === "/api/v1/auth/2fa/setup" ||
+      path === "/api/v1/auth/2fa/enable" ||
+      path === "/api/v1/auth/logout" ||
+      path === "/api/v1/auth/sessions" ||
+      /^\/api\/v1\/auth\/sessions\/[^/]+$/.test(path)
     ) {
-      return true;
-    }
-    if (path.startsWith("/api/v1/auth/logout") || path.startsWith("/api/v1/platform/auth/logout")) {
-      return true;
-    }
-    if (path.startsWith("/api/v1/auth/sessions")) {
       return true;
     }
     return false;
