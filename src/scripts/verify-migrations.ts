@@ -142,6 +142,8 @@ async function main() {
     await upgradePrisma.$executeRawUnsafe(`
       INSERT INTO roles (id, school_id, name, slug, description, is_system, created_at, updated_at)
       VALUES (gen_random_uuid(), '${sId}'::uuid, 'Parent', 'parent', 'Parent role', true, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);
+    `);
+    await upgradePrisma.$executeRawUnsafe(`
       INSERT INTO role_permissions (id, school_id, role_id, permission_id, created_at)
       VALUES (
         gen_random_uuid(),
@@ -156,6 +158,8 @@ async function main() {
       await upgradePrisma.$executeRawUnsafe(`
         INSERT INTO roles (id, school_id, name, slug, description, is_system, created_at, updated_at)
         VALUES (gen_random_uuid(), '${sId}'::uuid, '${slug}', '${slug}', '${slug} role', true, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);
+      `);
+      await upgradePrisma.$executeRawUnsafe(`
         INSERT INTO role_permissions (id, school_id, role_id, permission_id, created_at)
         VALUES (
           gen_random_uuid(),
