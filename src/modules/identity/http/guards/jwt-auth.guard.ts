@@ -51,8 +51,8 @@ export class JwtAuthGuard implements CanActivate {
     }
 
     if (claims.scope === "2fa_setup_pending") {
-      const url = request.url || "";
-      if (!url.includes("/2fa/setup") && !url.includes("/2fa/enable")) {
+      const path = (request.url || "").split("?")[0] || "";
+      if (path !== "/api/v1/auth/2fa/setup" && path !== "/api/v1/auth/2fa/enable") {
         throw new ForbiddenException(
           "Two-factor authentication setup required before accessing this resource.",
         );

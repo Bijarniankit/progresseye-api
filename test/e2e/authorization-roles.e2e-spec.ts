@@ -4,6 +4,7 @@ import { Writable } from "node:stream";
 import fastifyCookie from "@fastify/cookie";
 import { FastifyAdapter, type NestFastifyApplication } from "@nestjs/platform-fastify";
 import { Test, type TestingModule } from "@nestjs/testing";
+import { PrismaClient } from "@prisma/client";
 import * as argon2 from "argon2";
 import { Logger } from "nestjs-pino";
 import request from "supertest";
@@ -13,6 +14,7 @@ import { PrismaService } from "../../src/infra/prisma/prisma.service";
 import { RedisService } from "../../src/infra/redis/redis.service";
 import { RoleService } from "../../src/modules/identity/application/role.service";
 import { TokenService } from "../../src/modules/identity/domain/token.service";
+import { TotpService } from "../../src/modules/identity/domain/totp.service";
 
 jest.setTimeout(45000);
 
@@ -21,6 +23,7 @@ describe("Phase 13a: Authorization & Role Designer E2E Suite", () => {
   let prisma: PrismaService;
   let roleService: RoleService;
   let tokenService: TokenService;
+  let totpService: TotpService;
   let redisService: RedisService;
   let dbAvailable = false;
 
@@ -55,6 +58,7 @@ describe("Phase 13a: Authorization & Role Designer E2E Suite", () => {
     prisma = moduleFixture.get<PrismaService>(PrismaService);
     roleService = moduleFixture.get<RoleService>(RoleService);
     tokenService = moduleFixture.get<TokenService>(TokenService);
+    totpService = moduleFixture.get<TotpService>(TotpService);
     redisService = moduleFixture.get<RedisService>(RedisService);
 
     try {
@@ -223,6 +227,23 @@ describe("Phase 13a: Authorization & Role Designer E2E Suite", () => {
 
     await app.init();
     await app.getHttpAdapter().getInstance().ready();
+
+    if (dbAvailable) {
+      // Real 2FA enrolment for principalA and principalB (no bypass flag)
+      for (const pToken of [principalAToken, principalBToken]) {
+        const setupRes = await request(app.getHttpServer())
+          .post("/api/v1/auth/2fa/setup")
+          .set("Authorization", `Bearer ${pToken}`)
+          .send({})
+          .expect(200);
+        const code = totpService.generateCode(setupRes.body.secret);
+        await request(app.getHttpServer())
+          .post("/api/v1/auth/2fa/enable")
+          .set("Authorization", `Bearer ${pToken}`)
+          .send({ code })
+          .expect(200);
+      }
+    }
   });
 
   afterAll(async () => {
@@ -651,6 +672,7 @@ describe("Phase 13a: Authorization & Role Designer E2E Suite", () => {
           firstName: "Deact",
           lastName: "Target",
           isActive: true,
+          isTwoFactorEnabled: true,
         },
       });
 
@@ -807,6 +829,7 @@ describe("Phase 13a: Authorization & Role Designer E2E Suite", () => {
           firstName: "Sub",
           lastName: "Admin",
           isActive: true,
+          isTwoFactorEnabled: true,
         },
       });
 
@@ -875,6 +898,7 @@ describe("Phase 13a: Authorization & Role Designer E2E Suite", () => {
           firstName: "Admin",
           lastName: "Two",
           isActive: true,
+          isTwoFactorEnabled: true,
         },
       });
       await prisma.userRole.create({
@@ -1258,6 +1282,7 @@ describe("Phase 13a: Authorization & Role Designer E2E Suite", () => {
           firstName: "Temp",
           lastName: "User",
           isActive: true,
+          isTwoFactorEnabled: true,
         },
       });
 
@@ -1360,6 +1385,7 @@ describe("Phase 13a: Authorization & Role Designer E2E Suite", () => {
           firstName: "Redis",
           lastName: "DownTest",
           isActive: true,
+          isTwoFactorEnabled: true,
         },
       });
 
@@ -1368,8 +1394,7 @@ describe("Phase 13a: Authorization & Role Designer E2E Suite", () => {
       });
 
       // 2. Mock redisService.getClient to return null (Redis down / disconnected)
-      const realGetClient = redisService.getClient.bind(redisService);
-      jest.spyOn(redisService, "getClient").mockReturnValue(null as any);
+      const redisSpy = jest.spyOn(redisService, "getClient").mockReturnValue(null as any);
 
       try {
         // 3. Attempt to assign role: must fail (500) because evictUser throws when Redis is down
@@ -1393,7 +1418,7 @@ describe("Phase 13a: Authorization & Role Designer E2E Suite", () => {
         });
         expect(assignment).toBeNull();
       } finally {
-        jest.spyOn(redisService, "getClient").mockImplementation(realGetClient);
+        redisSpy.mockRestore();
         await prisma.userRole
           .deleteMany({
             where: { schoolId: schoolAId, userId: testUserId },
@@ -1445,6 +1470,7 @@ describe("Phase 13a: Authorization & Role Designer E2E Suite", () => {
           firstName: "Cleanup",
           lastName: "User",
           isActive: true,
+          isTwoFactorEnabled: true,
         },
       });
 
@@ -1510,6 +1536,403 @@ describe("Phase 13a: Authorization & Role Designer E2E Suite", () => {
         where: { schoolId: schoolCleanupId },
       });
       expect(totalRolesAfter).toBe(12);
+    });
+  });
+
+  describe("Phase 13b-2: 2FA Enforcement for Sensitive Roles", () => {
+    it("should reject requests with 403 TWO_FACTOR_REQUIRED when a principal lacks 2FA on protected route", async () => {
+      if (!dbAvailable) {
+        if (process.env.CI) throw new Error("Database is required in CI");
+        return;
+      }
+
+      // Temporarily disable 2FA for principalA
+      await prisma.$executeRaw`SELECT set_config('app.current_school_id', ${schoolAId}, true)`;
+      await prisma.user.update({
+        where: { id: principalAId },
+        data: { isTwoFactorEnabled: false },
+      });
+      // Flush Redis permission cache so PoliciesGuard re-evaluates
+      await redisService
+        .getClient()
+        ?.flushall()
+        .catch(() => {});
+
+      try {
+        const res = await request(app.getHttpServer())
+          .get("/api/v1/identity/roles")
+          .set("Authorization", `Bearer ${principalAToken}`)
+          .expect(403);
+
+        expect(res.body.detail ?? res.body.message).toMatch(/TWO_FACTOR_REQUIRED/);
+      } finally {
+        // Restore 2FA for principalA
+        await prisma.$executeRaw`SELECT set_config('app.current_school_id', ${schoolAId}, true)`;
+        await prisma.user.update({
+          where: { id: principalAId },
+          data: { isTwoFactorEnabled: true },
+        });
+        await redisService
+          .getClient()
+          ?.flushall()
+          .catch(() => {});
+      }
+    });
+
+    it("should reject un-enrolled principal with 403 TWO_FACTOR_REQUIRED and allow enrolled principal on every non-exempt @Authenticated route", async () => {
+      if (!dbAvailable) {
+        if (process.env.CI) throw new Error("Database is required in CI");
+        return;
+      }
+
+      const unEnrolledPrincipalId = uuidv7();
+      const unEnrolledPasswordHash = await argon2.hash(rawPassword);
+      const principalRoleA = await prisma.role.findFirst({
+        where: { schoolId: schoolAId, slug: "principal" },
+      });
+
+      await prisma.$executeRaw`SELECT set_config('app.current_school_id', ${schoolAId}, true)`;
+      await prisma.user.create({
+        data: {
+          id: unEnrolledPrincipalId,
+          schoolId: schoolAId,
+          email: "unenrolled-principal@alpha.com",
+          firstName: "Unenrolled",
+          lastName: "Principal",
+          passwordHash: unEnrolledPasswordHash,
+          isActive: true,
+          isTwoFactorEnabled: false,
+        },
+      });
+      await prisma.userRole.create({
+        data: {
+          schoolId: schoolAId,
+          userId: unEnrolledPrincipalId,
+          roleId: principalRoleA!.id,
+        },
+      });
+
+      const unEnrolledSess = await tokenService.createAccessToken({
+        userId: unEnrolledPrincipalId,
+        schoolId: schoolAId,
+        sessionId: uuidv7(),
+      });
+      const unEnrolledToken = unEnrolledSess.token;
+
+      try {
+        // 1. GET /api/v1/auth/me
+        const me403 = await request(app.getHttpServer())
+          .get("/api/v1/auth/me")
+          .set("Authorization", `Bearer ${unEnrolledToken}`)
+          .expect(403);
+        expect(me403.body.detail ?? me403.body.message).toMatch(/TWO_FACTOR_REQUIRED/);
+
+        await request(app.getHttpServer())
+          .get("/api/v1/auth/me")
+          .set("Authorization", `Bearer ${principalAToken}`)
+          .expect(200);
+
+        // 2. GET /api/v1/identity/users/me/effective-permissions
+        const eff403 = await request(app.getHttpServer())
+          .get("/api/v1/identity/users/me/effective-permissions")
+          .set("Authorization", `Bearer ${unEnrolledToken}`)
+          .expect(403);
+        expect(eff403.body.detail ?? eff403.body.message).toMatch(/TWO_FACTOR_REQUIRED/);
+
+        await request(app.getHttpServer())
+          .get("/api/v1/identity/users/me/effective-permissions")
+          .set("Authorization", `Bearer ${principalAToken}`)
+          .expect(200);
+
+        // 3. POST /api/v1/auth/change-password
+        const cp403 = await request(app.getHttpServer())
+          .post("/api/v1/auth/change-password")
+          .set("Authorization", `Bearer ${unEnrolledToken}`)
+          .send({ currentPassword: rawPassword, newPassword: "NewStrongPassword123!" })
+          .expect(403);
+        expect(cp403.body.detail ?? cp403.body.message).toMatch(/TWO_FACTOR_REQUIRED/);
+
+        // Enrolled principal passes 2FA guard (reaches validation/handler, not 403 TWO_FACTOR_REQUIRED)
+        const cpEnrolled = await request(app.getHttpServer())
+          .post("/api/v1/auth/change-password")
+          .set("Authorization", `Bearer ${principalAToken}`)
+          .send({ currentPassword: "WrongPassword123!", newPassword: "NewStrongPassword123!" });
+        expect(cpEnrolled.status).not.toBe(403);
+
+        // 4. POST /api/v1/auth/logout-all
+        const la403 = await request(app.getHttpServer())
+          .post("/api/v1/auth/logout-all")
+          .set("Authorization", `Bearer ${unEnrolledToken}`)
+          .send({})
+          .expect(403);
+        expect(la403.body.detail ?? la403.body.message).toMatch(/TWO_FACTOR_REQUIRED/);
+
+        await request(app.getHttpServer())
+          .post("/api/v1/auth/logout-all")
+          .set("Authorization", `Bearer ${principalAToken}`)
+          .send({})
+          .expect(200);
+
+        // 5. POST /api/v1/auth/2fa/disable
+        const dis403 = await request(app.getHttpServer())
+          .post("/api/v1/auth/2fa/disable")
+          .set("Authorization", `Bearer ${unEnrolledToken}`)
+          .send({ password: rawPassword, code: "000000" })
+          .expect(403);
+        expect(dis403.body.detail ?? dis403.body.message).toMatch(/TWO_FACTOR_REQUIRED/);
+
+        const disEnrolled = await request(app.getHttpServer())
+          .post("/api/v1/auth/2fa/disable")
+          .set("Authorization", `Bearer ${principalAToken}`)
+          .send({ password: rawPassword, code: "000000" });
+        expect(disEnrolled.status).not.toBe(403);
+
+        // 6. POST /api/v1/auth/2fa/recovery/regenerate
+        const reg403 = await request(app.getHttpServer())
+          .post("/api/v1/auth/2fa/recovery/regenerate")
+          .set("Authorization", `Bearer ${unEnrolledToken}`)
+          .send({ password: rawPassword })
+          .expect(403);
+        expect(reg403.body.detail ?? reg403.body.message).toMatch(/TWO_FACTOR_REQUIRED/);
+
+        const regEnrolled = await request(app.getHttpServer())
+          .post("/api/v1/auth/2fa/recovery/regenerate")
+          .set("Authorization", `Bearer ${principalAToken}`)
+          .send({ password: "WrongPassword123!" });
+        expect(regEnrolled.status).not.toBe(403);
+
+        // Exempt @Authenticated routes allow un-enrolled principal
+        await request(app.getHttpServer())
+          .get("/api/v1/auth/sessions")
+          .set("Authorization", `Bearer ${unEnrolledToken}`)
+          .expect(200);
+
+        const delRes = await request(app.getHttpServer())
+          .delete(`/api/v1/auth/sessions/${uuidv7()}`)
+          .set("Authorization", `Bearer ${unEnrolledToken}`);
+        expect(delRes.status).not.toBe(403);
+
+        await request(app.getHttpServer())
+          .post("/api/v1/auth/2fa/setup")
+          .set("Authorization", `Bearer ${unEnrolledToken}`)
+          .send({})
+          .expect(200);
+      } finally {
+        await prisma.$executeRaw`SELECT set_config('app.current_school_id', ${schoolAId}, true)`;
+        await prisma.userRole
+          .deleteMany({ where: { schoolId: schoolAId, userId: unEnrolledPrincipalId } })
+          .catch(() => {});
+        await prisma.user.delete({ where: { id: unEnrolledPrincipalId } }).catch(() => {});
+      }
+    });
+
+    it("should preserve requires2Fa=true when cloning a sensitive role and requires2Fa=false for non-sensitive role", async () => {
+      if (!dbAvailable) {
+        if (process.env.CI) throw new Error("Database is required in CI");
+        return;
+      }
+
+      // 1. Create a sensitive custom role and clone it
+      const sensitiveRes = await request(app.getHttpServer())
+        .post("/api/v1/identity/roles")
+        .set("Authorization", `Bearer ${principalAToken}`)
+        .send({
+          name: "Sensitive Assistant",
+          slug: `sensitive-assistant-${Date.now().toString().slice(-4)}`,
+          permissionCodes: ["identity.role.create", "identity.role.read"],
+        })
+        .expect(201);
+
+      const sensitiveGet = await request(app.getHttpServer())
+        .get(`/api/v1/identity/roles/${sensitiveRes.body.id}`)
+        .set("Authorization", `Bearer ${principalAToken}`)
+        .expect(200);
+      expect(sensitiveGet.body.requires2Fa).toBe(true);
+
+      const sensitiveClone = await request(app.getHttpServer())
+        .post(`/api/v1/identity/roles/${sensitiveRes.body.id}/clone`)
+        .set("Authorization", `Bearer ${principalAToken}`)
+        .send({
+          name: "Sensitive Assistant Clone",
+          slug: `sensitive-clone-${Date.now().toString().slice(-4)}`,
+        })
+        .expect(201);
+
+      const sensitiveCloneGet = await request(app.getHttpServer())
+        .get(`/api/v1/identity/roles/${sensitiveClone.body.id}`)
+        .set("Authorization", `Bearer ${principalAToken}`)
+        .expect(200);
+      expect(sensitiveCloneGet.body.requires2Fa).toBe(true);
+
+      // 2. Create a non-sensitive custom role and clone it
+      const nonSensitiveRes = await request(app.getHttpServer())
+        .post("/api/v1/identity/roles")
+        .set("Authorization", `Bearer ${principalAToken}`)
+        .send({
+          name: "Basic Viewer",
+          slug: `basic-viewer-${Date.now().toString().slice(-4)}`,
+          permissionCodes: ["academic.class.read"],
+        })
+        .expect(201);
+
+      const nonSensitiveGet = await request(app.getHttpServer())
+        .get(`/api/v1/identity/roles/${nonSensitiveRes.body.id}`)
+        .set("Authorization", `Bearer ${principalAToken}`)
+        .expect(200);
+      expect(nonSensitiveGet.body.requires2Fa).toBe(false);
+
+      const nonSensitiveClone = await request(app.getHttpServer())
+        .post(`/api/v1/identity/roles/${nonSensitiveRes.body.id}/clone`)
+        .set("Authorization", `Bearer ${principalAToken}`)
+        .send({
+          name: "Basic Viewer Clone",
+          slug: `basic-viewer-clone-${Date.now().toString().slice(-4)}`,
+        })
+        .expect(201);
+
+      const nonSensitiveCloneGet = await request(app.getHttpServer())
+        .get(`/api/v1/identity/roles/${nonSensitiveClone.body.id}`)
+        .set("Authorization", `Bearer ${principalAToken}`)
+        .expect(200);
+      expect(nonSensitiveCloneGet.body.requires2Fa).toBe(false);
+    });
+  });
+
+  describe("Phase 13b-2: Matrix Migration Execution as progresseye_owner Under FORCE RLS", () => {
+    it("should run 20261113000000 matrix migration SQL as progresseye_owner across two seeded schools idempotently", async () => {
+      if (!dbAvailable) {
+        if (process.env.CI) throw new Error("Database is required in CI");
+        return;
+      }
+
+      const schoolM1 = uuidv7();
+      const schoolM2 = uuidv7();
+
+      // Seed 2 schools with old 13a permissions (parent with finance.payment.record, 5 trimmed roles with people.student.read)
+      await prisma.school.createMany({
+        data: [
+          {
+            id: schoolM1,
+            name: "Matrix School 1",
+            slug: `matrix-1-${Date.now().toString().slice(-5)}`,
+            isActive: true,
+          },
+          {
+            id: schoolM2,
+            name: "Matrix School 2",
+            slug: `matrix-2-${Date.now().toString().slice(-5)}`,
+            isActive: true,
+          },
+        ],
+      });
+
+      const recordPerm = await prisma.permission.findUnique({
+        where: { code: "finance.payment.record" },
+      });
+      const studentReadPerm = await prisma.permission.findUnique({
+        where: { code: "people.student.read" },
+      });
+      expect(recordPerm).toBeTruthy();
+      expect(studentReadPerm).toBeTruthy();
+
+      const trimmedSlugs = [
+        "librarian",
+        "transport_manager",
+        "hostel_warden",
+        "nurse",
+        "counselor",
+      ];
+
+      for (const sId of [schoolM1, schoolM2]) {
+        await roleService.seedBuiltInRolesForSchool(sId);
+        // Revert parent to old state (finance.payment.record, remove finance.payment.pay)
+        const parentRole = await prisma.role.findFirst({
+          where: { schoolId: sId, slug: "parent" },
+        });
+        const payPerm = await prisma.permission.findUnique({
+          where: { code: "finance.payment.pay" },
+        });
+        await prisma.$executeRaw`SELECT set_config('app.current_school_id', ${sId}, true)`;
+        if (payPerm && parentRole) {
+          await prisma.rolePermission.deleteMany({
+            where: { schoolId: sId, roleId: parentRole.id, permissionId: payPerm.id },
+          });
+        }
+        if (recordPerm && parentRole) {
+          await prisma.rolePermission.create({
+            data: { schoolId: sId, roleId: parentRole.id, permissionId: recordPerm.id },
+          });
+        }
+        // Give people.student.read back to the 5 trimmed roles
+        for (const slug of trimmedSlugs) {
+          const r = await prisma.role.findFirst({ where: { schoolId: sId, slug } });
+          if (r && studentReadPerm) {
+            await prisma.rolePermission.create({
+              data: { schoolId: sId, roleId: r.id, permissionId: studentReadPerm.id },
+            });
+          }
+        }
+      }
+
+      // Extract sections 3 & 4 from the migration.sql file
+      const migrationPath = path.resolve(
+        __dirname,
+        "../../prisma/migrations/20261113000000_phase13b2_matrix_and_school_invites/migration.sql",
+      );
+      const migrationSql = fs.readFileSync(migrationPath, "utf8");
+      const matrixSqlStart = migrationSql.indexOf("-- 3. Canonical Permission Catalog update");
+      expect(matrixSqlStart).toBeGreaterThan(-1);
+      const matrixSql = migrationSql.slice(matrixSqlStart);
+
+      const dbUrlStr = process.env.DATABASE_URL ?? "postgresql://postgres@localhost:5432/test_db";
+      const urlObj = new URL(dbUrlStr);
+      const ownerSecret = process.env.OWNER_ROLE_SECRET ?? "";
+      const ownerAuth = ownerSecret ? `:${ownerSecret}` : "";
+      const ownerDbUrl =
+        process.env.OWNER_DATABASE_URL ??
+        `postgresql://progresseye_owner${ownerAuth}@${urlObj.hostname}:${urlObj.port || "5432"}${urlObj.pathname}`;
+
+      const ownerPrisma = new PrismaClient({ datasources: { db: { url: ownerDbUrl } } });
+      await ownerPrisma.$connect();
+
+      try {
+        // Execute migration SQL as progresseye_owner under FORCE RLS
+        const statements = matrixSql
+          .split(/(?<=END \$\$;|ON CONFLICT \("code"\) DO NOTHING;)/)
+          .map((s) => s.trim())
+          .filter((s) => s.length > 0);
+
+        for (const stmt of statements) {
+          await ownerPrisma.$executeRawUnsafe(stmt);
+        }
+
+        // Re-run to verify idempotency
+        for (const stmt of statements) {
+          await ownerPrisma.$executeRawUnsafe(stmt);
+        }
+      } finally {
+        await ownerPrisma.$disconnect();
+      }
+
+      // Verify both schools were updated cleanly
+      for (const sId of [schoolM1, schoolM2]) {
+        const parentPerms = await prisma.rolePermission.findMany({
+          where: { schoolId: sId, role: { slug: "parent" } },
+          include: { permission: true },
+        });
+        const parentCodes = parentPerms.map((rp) => rp.permission.code);
+        expect(parentCodes).toContain("finance.payment.pay");
+        expect(parentCodes).not.toContain("finance.payment.record");
+
+        const trimmedWithStudentRead = await prisma.rolePermission.findMany({
+          where: {
+            schoolId: sId,
+            role: { slug: { in: trimmedSlugs } },
+            permission: { code: "people.student.read" },
+          },
+        });
+        expect(trimmedWithStudentRead).toHaveLength(0);
+      }
     });
   });
 });

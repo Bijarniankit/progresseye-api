@@ -87,10 +87,14 @@ export class PlatformAuditService {
       "bootstrapSecret",
     ]);
 
+    const personalKeys = new Set(["email", "firstName", "lastName", "inviteEmail"]);
+
     const sanitized: Record<string, unknown> = {};
     for (const [key, value] of Object.entries(payload)) {
       if (sensitiveKeys.has(key)) {
         sanitized[key] = "[REDACTED]";
+      } else if (personalKeys.has(key)) {
+        sanitized[key] = "[CHANGED]";
       } else if (typeof value === "object" && value !== null && !Array.isArray(value)) {
         sanitized[key] = this.sanitizePayload(value as Record<string, unknown>);
       } else {

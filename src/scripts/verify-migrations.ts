@@ -73,6 +73,7 @@ async function main() {
     "20261108000000_auth_and_session_foundation",
     "20261109000000_account_lifecycle_and_reset_tokens",
     "20261110000000_two_factor_auth_and_recovery_codes",
+    "20261111000000_platform_provisioning_and_system_tenant",
   ];
 
   const migrationsDir = path.resolve(__dirname, "../../prisma/migrations");
@@ -91,19 +92,20 @@ async function main() {
     `);
   }
 
-  // Seed sample tenant data across baseline tables
+  // Seed sample tenant data across two schools with pre-13b-2 permissions
   const sampleSchoolId = "018f0000-0000-7000-8000-000000000001";
+  const secondSchoolId = "018f0000-0000-7000-8000-000000000011";
   const sampleUserId = "018f0000-0000-7000-8000-000000000002";
   const sampleSessionId = "018f0000-0000-7000-8000-000000000003";
   const sampleFamilyId = "018f0000-0000-7000-8000-000000000004";
   const sampleResetTokenId = "018f0000-0000-7000-8000-000000000005";
   const sampleVerifyTokenId = "018f0000-0000-7000-8000-000000000006";
-  const sampleRoleId = "018f0000-0000-7000-8000-000000000007";
-  const sampleLegacyPermId = "018f0000-0000-7000-8000-000000000008";
 
   await upgradePrisma.$executeRawUnsafe(`
     INSERT INTO schools (id, slug, name, updated_at)
-    VALUES ('${sampleSchoolId}'::uuid, 'main-school', 'Main School', CURRENT_TIMESTAMP);
+    VALUES
+      ('${sampleSchoolId}'::uuid, 'main-school', 'Main School', CURRENT_TIMESTAMP),
+      ('${secondSchoolId}'::uuid, 'second-school', 'Second School', CURRENT_TIMESTAMP);
   `);
 
   await upgradePrisma.$executeRawUnsafe(`
@@ -126,33 +128,76 @@ async function main() {
     VALUES ('${sampleVerifyTokenId}'::uuid, '${sampleSchoolId}'::uuid, '${sampleUserId}'::uuid, 'seeded_verify_hash', CURRENT_TIMESTAMP + INTERVAL '24 hours', CURRENT_TIMESTAMP);
   `);
 
-  // Seed 13a legacy permission identity.auth.manage and attach to a tenant role to test cascading/safe deletion
+  // Seed pre-13b-2 permissions and attach old parent/trimmed-role permissions to both schools
   await upgradePrisma.$executeRawUnsafe(`
     INSERT INTO permissions (id, code, module, description, created_at)
-    VALUES ('${sampleLegacyPermId}'::uuid, 'identity.auth.manage', 'identity', 'Legacy auth manage perm', CURRENT_TIMESTAMP)
+    VALUES
+      (gen_random_uuid(), 'finance.payment.record', 'finance', 'Record fee payments', CURRENT_TIMESTAMP),
+      (gen_random_uuid(), 'people.student.read', 'people', 'View student directory', CURRENT_TIMESTAMP)
     ON CONFLICT (code) DO NOTHING;
   `);
 
-  await upgradePrisma.$executeRawUnsafe(`
-    INSERT INTO roles (id, school_id, name, slug, description, is_system, created_at, updated_at)
-    VALUES ('${sampleRoleId}'::uuid, '${sampleSchoolId}'::uuid, 'Legacy Manager', 'legacy_manager', 'Role referencing identity.auth.manage', false, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);
-  `);
+  const trimmedSlugs = ["librarian", "transport_manager", "hostel_warden", "nurse", "counselor"];
+  for (const sId of [sampleSchoolId, secondSchoolId]) {
+    await upgradePrisma.$executeRawUnsafe(`
+      INSERT INTO roles (id, school_id, name, slug, description, is_system, created_at, updated_at)
+      VALUES (gen_random_uuid(), '${sId}'::uuid, 'Parent', 'parent', 'Parent role', true, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);
+    `);
+    await upgradePrisma.$executeRawUnsafe(`
+      INSERT INTO role_permissions (id, school_id, role_id, permission_id, created_at)
+      VALUES (
+        gen_random_uuid(),
+        '${sId}'::uuid,
+        (SELECT id FROM roles WHERE school_id = '${sId}'::uuid AND slug = 'parent'),
+        (SELECT id FROM permissions WHERE code = 'finance.payment.record'),
+        CURRENT_TIMESTAMP
+      );
+    `);
 
-  await upgradePrisma.$executeRawUnsafe(`
-    INSERT INTO role_permissions (id, school_id, role_id, permission_id, created_at)
-    VALUES (gen_random_uuid(), '${sampleSchoolId}'::uuid, '${sampleRoleId}'::uuid, (SELECT id FROM permissions WHERE code = 'identity.auth.manage'), CURRENT_TIMESTAMP);
-  `);
+    for (const slug of trimmedSlugs) {
+      await upgradePrisma.$executeRawUnsafe(`
+        INSERT INTO roles (id, school_id, name, slug, description, is_system, created_at, updated_at)
+        VALUES (gen_random_uuid(), '${sId}'::uuid, '${slug}', '${slug}', '${slug} role', true, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);
+      `);
+      await upgradePrisma.$executeRawUnsafe(`
+        INSERT INTO role_permissions (id, school_id, role_id, permission_id, created_at)
+        VALUES (
+          gen_random_uuid(),
+          '${sId}'::uuid,
+          (SELECT id FROM roles WHERE school_id = '${sId}'::uuid AND slug = '${slug}'),
+          (SELECT id FROM permissions WHERE code = 'people.student.read'),
+          CURRENT_TIMESTAMP
+        );
+      `);
+    }
+  }
 
   console.log(
-    "Real main schema (migrations 1-7) applied and sample tenant data with referencing role_permissions seeded.",
+    "Real main schema (migrations 1-8) applied and 2 schools seeded with pre-13b-2 parent/trimmed-role permissions.",
   );
 
-  console.log("Running prisma migrate deploy on upgraded database...");
+  // Configure progresseye_owner credentials & ownership for deploying 20261113000000 as progresseye_owner
+  const ownerSecret = process.env.OWNER_ROLE_SECRET || "ci_owner_verify_secret";
+  await upgradePrisma.$executeRawUnsafe(
+    `ALTER ROLE progresseye_owner WITH PASSWORD '${ownerSecret.replace(/'/g, "''")}';`,
+  );
+  await upgradePrisma.$executeRawUnsafe(
+    `ALTER TABLE "_prisma_migrations" OWNER TO progresseye_owner;`,
+  );
+  await upgradePrisma.$executeRawUnsafe(`GRANT ALL ON SCHEMA public TO progresseye_owner;`);
+  await upgradePrisma.$executeRawUnsafe(
+    `GRANT ALL ON ALL TABLES IN SCHEMA public TO progresseye_owner;`,
+  );
+
+  const urlObj = new URL(upgradeDbUrl);
+  const ownerUpgradeDbUrl = `postgresql://progresseye_owner:${encodeURIComponent(ownerSecret)}@${urlObj.hostname}:${urlObj.port || "5432"}/test_ci_upgrade`;
+
+  console.log("Running prisma migrate deploy as progresseye_owner on upgraded database...");
   const upgradeDeployOutput = execSync("pnpm prisma migrate deploy", {
     env: {
       ...process.env,
-      DATABASE_URL: upgradeDbUrl,
-      DIRECT_URL: upgradeDbUrl,
+      DATABASE_URL: ownerUpgradeDbUrl,
+      DIRECT_URL: ownerUpgradeDbUrl,
     },
     encoding: "utf8",
   });
@@ -212,6 +257,52 @@ async function main() {
     throw new Error("Phase 12b-2 user_recovery_codes table not found!");
   }
   console.log("Verified Phase 12b-2 TOTP and recovery codes tables deployed successfully.");
+
+  const schoolInvitesTable: any[] = await upgradePrisma.$queryRaw`
+    SELECT tablename FROM pg_tables WHERE schemaname = 'public' AND tablename = 'school_invites';
+  `;
+  if (schoolInvitesTable.length !== 1) {
+    throw new Error("Phase 13b-2 school_invites table not found!");
+  }
+  console.log("Verified Phase 13b-2 school_invites table deployed successfully.");
+
+  // Verify both seeded schools had old permissions migrated under FORCE RLS by progresseye_owner
+  for (const sId of [sampleSchoolId, secondSchoolId]) {
+    const parentPerms: Array<{ code: string }> = await upgradePrisma.$queryRaw`
+      SELECT p.code
+      FROM role_permissions rp
+      JOIN roles r ON r.id = rp.role_id
+      JOIN permissions p ON p.id = rp.permission_id
+      WHERE rp.school_id = ${sId}::uuid AND r.slug = 'parent';
+    `;
+    const parentCodes = parentPerms.map((p) => p.code);
+    if (
+      !parentCodes.includes("finance.payment.pay") ||
+      parentCodes.includes("finance.payment.record")
+    ) {
+      throw new Error(
+        `School ${sId} parent permissions not properly migrated: ${JSON.stringify(parentCodes)}`,
+      );
+    }
+
+    const trimmedStudentRead: Array<{ slug: string }> = await upgradePrisma.$queryRaw`
+      SELECT r.slug
+      FROM role_permissions rp
+      JOIN roles r ON r.id = rp.role_id
+      JOIN permissions p ON p.id = rp.permission_id
+      WHERE rp.school_id = ${sId}::uuid
+        AND r.slug IN ('librarian', 'transport_manager', 'hostel_warden', 'nurse', 'counselor')
+        AND p.code = 'people.student.read';
+    `;
+    if (trimmedStudentRead.length > 0) {
+      throw new Error(
+        `School ${sId} trimmed roles still hold people.student.read: ${JSON.stringify(trimmedStudentRead)}`,
+      );
+    }
+  }
+  console.log(
+    "Verified both seeded schools migrated cleanly as progresseye_owner (parent updated, 5 trimmed roles stripped of people.student.read).",
+  );
 
   await upgradePrisma.$disconnect();
   await adminPrisma.$disconnect();

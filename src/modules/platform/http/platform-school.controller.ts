@@ -17,7 +17,12 @@ import { ZodValidationPipe } from "../../../common/pipes/zod-validation.pipe";
 import { JwtAuthGuard } from "../../identity/http/guards/jwt-auth.guard";
 import { TenantContextInterceptor } from "../../identity/http/interceptors/tenant-context.interceptor";
 import { PlatformSchoolService } from "../application/platform-school.service";
-import { type CreateSchoolDto, CreateSchoolSchema } from "../dto/platform-school.dto";
+import {
+  type CreatePrincipalInviteDto,
+  CreatePrincipalInviteSchema,
+  type CreateSchoolDto,
+  CreateSchoolSchema,
+} from "../dto/platform-school.dto";
 import { PlatformGuard } from "../guards/platform.guard";
 
 interface AuthenticatedPlatformRequest extends FastifyRequest {
@@ -70,6 +75,27 @@ export class PlatformSchoolController {
     const clientIp = req.ip || "127.0.0.1";
     const userAgent = req.headers["user-agent"];
     return this.platformSchoolService.reseedRoles(id, req.user.userId, {
+      ip: clientIp,
+      userAgent,
+    });
+  }
+
+  @Post(":id/invites")
+  @HttpCode(HttpStatus.CREATED)
+  @RequirePermission("create", "platform.invite")
+  @ApiOperation({ summary: "Create and dispatch principal onboarding invite for a tenant school" })
+  @ApiResponse({ status: 201, description: "Principal invitation created and dispatched" })
+  @ApiResponse({ status: 400, description: "Validation error or invalid target school" })
+  @ApiResponse({ status: 403, description: "Forbidden: platform administrative scope required" })
+  @ApiResponse({ status: 404, description: "School not found" })
+  async createInvite(
+    @Param("id") id: string,
+    @Body(new ZodValidationPipe(CreatePrincipalInviteSchema)) dto: CreatePrincipalInviteDto,
+    @Req() req: AuthenticatedPlatformRequest,
+  ) {
+    const clientIp = req.ip || "127.0.0.1";
+    const userAgent = req.headers["user-agent"];
+    return this.platformSchoolService.createPrincipalInvite(id, req.user.userId, dto, {
       ip: clientIp,
       userAgent,
     });

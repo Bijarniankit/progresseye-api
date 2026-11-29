@@ -476,6 +476,37 @@
         ]
       }
     },
+    "/api/v1/auth/invites/join": {
+      "post": {
+        "operationId": "AuthController_joinInvite",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/JoinInviteDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Invitation accepted, account created"
+          },
+          "400": {
+            "description": "Invalid or expired invitation token, or weak password"
+          },
+          "429": {
+            "description": "Rate limit exceeded"
+          }
+        },
+        "summary": "Accept invitation and create account",
+        "tags": [
+          "Authentication & Sessions"
+        ]
+      }
+    },
     "/api/v1/auth/forgot-password": {
       "post": {
         "operationId": "AuthController_forgotPassword",
@@ -1112,6 +1143,45 @@
         ]
       }
     },
+    "/api/v1/identity/invites": {
+      "post": {
+        "operationId": "RoleController_createStaffInvite",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Function"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Invitation created and dispatched"
+          },
+          "400": {
+            "description": "Validation error"
+          },
+          "403": {
+            "description": "Forbidden: insufficient permissions or forbidden role"
+          },
+          "404": {
+            "description": "Role or school not found"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Create and dispatch onboarding invite for a staff member",
+        "tags": [
+          "Identity & Roles"
+        ]
+      }
+    },
     "/api/v1/platform/auth/login": {
       "post": {
         "operationId": "PlatformAuthController_login",
@@ -1246,6 +1316,44 @@
           }
         ],
         "summary": "Reseed/repair 12 built-in roles for a tenant school",
+        "tags": [
+          "Platform School Provisioning"
+        ]
+      }
+    },
+    "/api/v1/platform/schools/{id}/invites": {
+      "post": {
+        "operationId": "PlatformSchoolController_createInvite",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "description": "Principal invitation created and dispatched"
+          },
+          "400": {
+            "description": "Validation error or invalid target school"
+          },
+          "403": {
+            "description": "Forbidden: platform administrative scope required"
+          },
+          "404": {
+            "description": "School not found"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Create and dispatch principal onboarding invite for a tenant school",
         "tags": [
           "Platform School Provisioning"
         ]
@@ -1670,6 +1778,34 @@
           "newPassword"
         ]
       },
+      "JoinInviteDto": {
+        "type": "object",
+        "properties": {
+          "token": {
+            "type": "string",
+            "minLength": 1
+          },
+          "password": {
+            "type": "string",
+            "minLength": 12,
+            "maxLength": 128
+          },
+          "firstName": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100
+          },
+          "lastName": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100
+          }
+        },
+        "required": [
+          "token",
+          "password"
+        ]
+      },
       "ForgotPasswordDto": {
         "type": "object",
         "properties": {
@@ -1883,6 +2019,10 @@
           "email",
           "phoneNumber"
         ]
+      },
+      "Function": {
+        "type": "object",
+        "properties": {}
       }
     }
   }

@@ -1,11 +1,16 @@
 import {
+  BadRequestException,
   ForbiddenException,
   NotFoundException,
   ServiceUnavailableException,
   UnauthorizedException,
 } from "@nestjs/common";
 import { Test, type TestingModule } from "@nestjs/testing";
-import { TenantContextService } from "../../../common/request-context/tenant-context.service";
+import {
+  SYSTEM_TENANT_ID,
+  SYSTEM_TENANT_SLUG,
+  TenantContextService,
+} from "../../../common/request-context/tenant-context.service";
 import { AppConfigService } from "../../../config/config.service";
 import { AbusePreventionService } from "../domain/abuse-prevention.service";
 import { PasswordService } from "../domain/password.service";
@@ -84,15 +89,21 @@ describe("AuthService", () => {
       generateRefreshToken: jest.fn().mockReturnValue("raw-refresh-token-123"),
       hashToken: jest.fn().mockReturnValue("token-hash-123"),
       buildCompoundRefreshToken: jest.fn().mockReturnValue(`${schoolId}.raw-refresh-token-123`),
-      parseCompoundRefreshToken: jest.fn().mockReturnValue({
-        schoolId,
-        rawToken: "raw-refresh-token-123",
+      parseCompoundRefreshToken: jest.fn().mockImplementation((compound: string) => {
+        const dotIndex = compound.indexOf(".");
+        return {
+          schoolId: dotIndex === -1 ? schoolId : compound.slice(0, dotIndex),
+          rawToken: dotIndex === -1 ? compound : compound.slice(dotIndex + 1),
+        };
       }),
       generateLifecycleToken: jest.fn().mockReturnValue("raw-lifecycle-token-456"),
       buildCompoundLifecycleToken: jest.fn().mockReturnValue(`${schoolId}.raw-lifecycle-token-456`),
-      parseCompoundLifecycleToken: jest.fn().mockReturnValue({
-        schoolId,
-        rawToken: "raw-lifecycle-token-456",
+      parseCompoundLifecycleToken: jest.fn().mockImplementation((compound: string) => {
+        const dotIndex = compound.indexOf(".");
+        return {
+          schoolId: dotIndex === -1 ? schoolId : compound.slice(0, dotIndex),
+          rawToken: dotIndex === -1 ? compound : compound.slice(dotIndex + 1),
+        };
       }),
       createTemporaryPasswordChangeToken: jest
         .fn()
@@ -247,6 +258,28 @@ describe("AuthService", () => {
       expect(mockPasswordService.verifyDummy).toHaveBeenCalled();
     });
 
+    it("should reject system-platform slug with timing-safe dummy verify and generic 401 without creating session (Item 21)", async () => {
+      await expect(
+        service.login(
+          {
+            schoolSlug: SYSTEM_TENANT_SLUG,
+            email: "admin@platform.local",
+            password: "PlatformPassword123!",
+            clientType: "web",
+          },
+          { ip: "127.0.0.1" },
+        ),
+      ).rejects.toThrow(UnauthorizedException);
+
+      expect(mockPasswordService.verifyDummy).toHaveBeenCalled();
+      expect(mockAbuseService.recordFailedLogin).toHaveBeenCalledWith(
+        "127.0.0.1",
+        "admin@platform.local",
+        SYSTEM_TENANT_ID,
+      );
+      expect(mockSessionRepo.findUserByEmail).not.toHaveBeenCalled();
+    });
+
     it("should reject incorrect password and record failed login", async () => {
       mockSessionRepo.findSchoolBySlug?.mockResolvedValue({
         id: schoolId,
@@ -334,6 +367,17 @@ describe("AuthService", () => {
 
       // Verify entire family is revoked
       expect(mockSessionRepo.revokeFamily).toHaveBeenCalledWith(schoolId, familyId);
+    });
+
+    it("should reject refresh request presenting system tenant compound token (Item 21)", async () => {
+      await expect(
+        service.refresh(`${SYSTEM_TENANT_ID}.system-raw-token`, {
+          ip: "127.0.0.1",
+          origin: "https://app.progresseye.com",
+        }),
+      ).rejects.toThrow("Invalid refresh token");
+
+      expect(mockSessionRepo.findSessionByTokenHash).not.toHaveBeenCalled();
     });
 
     it("should successfully rotate token when active and unrevoked", async () => {
@@ -531,6 +575,18 @@ describe("AuthService", () => {
         expect(mockEmailNotificationService.sendPasswordResetEmail).not.toHaveBeenCalled();
       });
 
+      it("should return generic message and dummy verify when schoolSlug is system-platform (Item 21)", async () => {
+        const result = await service.forgotPassword(
+          { schoolSlug: SYSTEM_TENANT_SLUG, email: "admin@platform.local" },
+          { ip: "127.0.0.1" },
+        );
+
+        expect(result.message).toContain("If an account matches that email");
+        expect(mockPasswordService.verifyDummy).toHaveBeenCalled();
+        expect(mockSessionRepo.findSchoolBySlug).not.toHaveBeenCalled();
+        expect(mockEmailNotificationService.sendPasswordResetEmail).not.toHaveBeenCalled();
+      });
+
       it("should generate reset token, enqueue email and return generic message when user exists", async () => {
         mockSessionRepo.findSchoolBySlug?.mockResolvedValue({
           id: schoolId,
@@ -569,6 +625,20 @@ describe("AuthService", () => {
             { ip: "127.0.0.1" },
           ),
         ).rejects.toThrow("Invalid or expired reset token.");
+      });
+
+      it("should reject compound token naming system tenant with BadRequestException (Item 21)", async () => {
+        await expect(
+          service.resetPassword(
+            {
+              token: `${SYSTEM_TENANT_ID}.system-token`,
+              newPassword: "SuperSecureNewPassword123!",
+            },
+            { ip: "127.0.0.1" },
+          ),
+        ).rejects.toThrow("Invalid or expired reset token.");
+
+        expect(mockSessionRepo.findPasswordResetToken).not.toHaveBeenCalled();
       });
 
       it("should reset password, revoke all user sessions, and NEVER log the user in", async () => {
@@ -613,6 +683,14 @@ describe("AuthService", () => {
         );
       });
 
+      it("should reject compound token naming system tenant with BadRequestException (Item 21)", async () => {
+        await expect(
+          service.verifyEmail({ token: `${SYSTEM_TENANT_ID}.system-token` }),
+        ).rejects.toThrow("Invalid or expired verification token.");
+
+        expect(mockSessionRepo.findEmailVerificationToken).not.toHaveBeenCalled();
+      });
+
       it("should mark email verification token used and set email_verified_at", async () => {
         mockSessionRepo.findEmailVerificationToken?.mockResolvedValue({
           id: "verify-token-uuid",
@@ -631,6 +709,29 @@ describe("AuthService", () => {
           "verify-token-uuid",
           userId,
         );
+      });
+    });
+
+    describe("resendVerification()", () => {
+      it("should return generic message when schoolSlug is system-platform (Item 21)", async () => {
+        const result = await service.resendVerification(
+          { schoolSlug: SYSTEM_TENANT_SLUG, email: "admin@platform.local" },
+          { ip: "127.0.0.1" },
+        );
+
+        expect(result.message).toContain("If an account matches that email");
+        expect(mockSessionRepo.findSchoolBySlug).not.toHaveBeenCalled();
+      });
+
+      it("should return generic message when school does not exist", async () => {
+        mockSessionRepo.findSchoolBySlug?.mockResolvedValue(null);
+
+        const result = await service.resendVerification(
+          { schoolSlug: "nonexistent", email: "user@school.com" },
+          { ip: "127.0.0.1" },
+        );
+
+        expect(result.message).toContain("If an account matches that email");
       });
     });
 

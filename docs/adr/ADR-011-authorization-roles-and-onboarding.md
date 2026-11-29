@@ -152,7 +152,8 @@ The application enforces strict PostgreSQL Row-Level Security (`progresseye_app`
 ### 9. Guard-Level 2FA Enforcement & Principal Onboarding Flow
 - **Guard-Level 2FA Enforcement Rule (Phase 13b-2)**:
   - Role-based 2FA enforcement: Any user holding a role with sensitive permissions (`platform.*`, `identity.role.assign`, `finance.*`) is mandated to use 2FA. This covers `platform_admin`, `principal`, and `accountant`.
-  - Guard check runs before the `@Authenticated` early return, with an explicit exemption list (2FA setup and enable endpoints).
+  - Guard check runs before the `@Authenticated` early return, with an explicit exemption list (`POST /api/v1/auth/2fa/setup`, `POST /api/v1/auth/2fa/enable`, `POST /api/v1/auth/logout`, `GET /api/v1/auth/sessions`, `DELETE /api/v1/auth/sessions/:id`).
+  - Login for an un-enrolled 2FA-required user issues a normal session confined by `PoliciesGuard` to enrolment (`2fa/setup`, `2fa/enable`), `logout`, and `sessions`; all other routes reject with `403 TWO_FACTOR_REQUIRED`.
   - The `requires_2fa` requirement is derived from the fixed sensitive-permission list, is not copied on role clone, and cannot be edited down on custom roles.
   - Real 2FA fixtures in e2e tests; no test-only bypass flag is permitted.
 - **Principal Onboarding Flow**:

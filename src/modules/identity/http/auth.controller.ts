@@ -18,6 +18,7 @@ import { ApiBearerAuth, ApiOperation, ApiResponse, ApiTags } from "@nestjs/swagg
 import type { FastifyReply, FastifyRequest } from "fastify";
 import { Authenticated } from "../../../common/decorators/authenticated.decorator";
 import { Public } from "../../../common/decorators/public.decorator";
+import { PoliciesGuard } from "../../../common/guards/policies.guard";
 import { ZodValidationPipe } from "../../../common/pipes/zod-validation.pipe";
 import { AppConfigService } from "../../../config/config.service";
 import { AuthService } from "../application/auth.service";
@@ -35,6 +36,7 @@ import { Disable2FaDto, Disable2FaSchema } from "../dto/disable-2fa.dto";
 import { Enable2FaDto, Enable2FaSchema } from "../dto/enable-2fa.dto";
 import { FirstLoginPasswordDto, FirstLoginPasswordSchema } from "../dto/first-login-password.dto";
 import { ForgotPasswordDto, ForgotPasswordSchema } from "../dto/forgot-password.dto";
+import { JoinInviteDto, JoinInviteSchema } from "../dto/invite.dto";
 import { LoginDto, LoginSchema } from "../dto/login.dto";
 import { PasswordStrengthDto, PasswordStrengthSchema } from "../dto/password-strength.dto";
 import { RecoveryCodeVerifyDto, RecoveryCodeVerifySchema } from "../dto/recovery-code-verify.dto";
@@ -203,7 +205,7 @@ export class AuthController {
 
   @Post("logout-all")
   @Authenticated("Authenticated user session termination across all devices")
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(JwtAuthGuard, PoliciesGuard)
   @UseInterceptors(TenantContextInterceptor)
   @ApiBearerAuth()
   @HttpCode(HttpStatus.OK)
@@ -227,7 +229,7 @@ export class AuthController {
 
   @Get("sessions")
   @Authenticated("Authenticated user session inspection")
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(JwtAuthGuard, PoliciesGuard)
   @UseInterceptors(TenantContextInterceptor)
   @ApiBearerAuth()
   @ApiOperation({ summary: "List active sessions for current user" })
@@ -239,7 +241,7 @@ export class AuthController {
 
   @Delete("sessions/:id")
   @Authenticated("Authenticated user single session revocation")
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(JwtAuthGuard, PoliciesGuard)
   @UseInterceptors(TenantContextInterceptor)
   @ApiBearerAuth()
   @ApiOperation({ summary: "Revoke a specific active session" })
@@ -256,7 +258,7 @@ export class AuthController {
 
   @Post("change-password")
   @Authenticated("Authenticated user password change and session invalidation")
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(JwtAuthGuard, PoliciesGuard)
   @UseInterceptors(TenantContextInterceptor)
   @HttpCode(HttpStatus.OK)
   @ApiBearerAuth()
@@ -278,7 +280,7 @@ export class AuthController {
 
   @Get("me")
   @Authenticated("Authenticated user self profile retrieval")
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(JwtAuthGuard, PoliciesGuard)
   @UseInterceptors(TenantContextInterceptor)
   @ApiBearerAuth()
   @ApiOperation({ summary: "Get profile of currently authenticated user" })
@@ -342,6 +344,45 @@ export class AuthController {
     };
   }
 
+  @Post("invites/join")
+  @Public("Accept onboarding invitation and create account with single-use compound token")
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: "Accept invitation and create account" })
+  @ApiResponse({ status: 200, description: "Invitation accepted, account created" })
+  @ApiResponse({
+    status: 400,
+    description: "Invalid or expired invitation token, or weak password",
+  })
+  @ApiResponse({ status: 429, description: "Rate limit exceeded" })
+  async joinInvite(
+    @Body(new ZodValidationPipe(JoinInviteSchema)) dto: JoinInviteDto,
+    @Req() req: FastifyRequest,
+    @Res({ passthrough: true }) res: FastifyReply,
+  ) {
+    const isMobile =
+      req.headers["x-client-type"] === "mobile" || req.headers["X-Client-Type"] === "mobile";
+    const clientIp = req.ip || "127.0.0.1";
+    const userAgent = req.headers["user-agent"];
+
+    const result = await this.authService.joinInvite(dto, {
+      ip: clientIp,
+      userAgent,
+      isMobile,
+    });
+
+    if ("compoundRefreshToken" in result && result.compoundRefreshToken && !isMobile) {
+      res.setCookie("pe_refresh_token", result.compoundRefreshToken, {
+        path: "/api/v1/auth",
+        httpOnly: true,
+        secure: this.isProd,
+        sameSite: "lax",
+        maxAge: 30 * 24 * 60 * 60,
+      });
+    }
+
+    return result;
+  }
+
   @Post("forgot-password")
   @Public("Password reset initiation link request")
   @HttpCode(HttpStatus.OK)
@@ -396,7 +437,7 @@ export class AuthController {
   @Post("2fa/setup")
   @Authenticated("Authenticated user two-factor setup initialization")
   @HttpCode(HttpStatus.OK)
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(JwtAuthGuard, PoliciesGuard)
   @ApiBearerAuth()
   @ApiOperation({ summary: "Initialize TOTP two-factor setup and obtain secret URI" })
   @ApiResponse({ status: 200, type: TwoFactorSetupResponseDto })
@@ -408,7 +449,7 @@ export class AuthController {
   @Post("2fa/enable")
   @Authenticated("Authenticated user two-factor enablement with first verified code")
   @HttpCode(HttpStatus.OK)
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(JwtAuthGuard, PoliciesGuard)
   @ApiBearerAuth()
   @ApiOperation({ summary: "Verify first code to activate 2FA and receive recovery codes" })
   @ApiResponse({ status: 200, type: TwoFactorEnableResponseDto })
@@ -542,7 +583,7 @@ export class AuthController {
   @Post("2fa/disable")
   @Authenticated("Authenticated user two-factor disablement")
   @HttpCode(HttpStatus.OK)
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(JwtAuthGuard, PoliciesGuard)
   @ApiBearerAuth()
   @ApiOperation({ summary: "Disable two-factor authentication" })
   @ApiResponse({ status: 200, type: GenericMessageResponseDto })
@@ -556,7 +597,7 @@ export class AuthController {
   @Post("2fa/recovery/regenerate")
   @Authenticated("Authenticated user recovery codes regeneration")
   @HttpCode(HttpStatus.OK)
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(JwtAuthGuard, PoliciesGuard)
   @ApiBearerAuth()
   @ApiOperation({ summary: "Regenerate single-use recovery codes and revoke older codes" })
   @ApiResponse({ status: 200, type: TwoFactorEnableResponseDto })

@@ -712,4 +712,75 @@ export class SessionRepository {
       return true;
     });
   }
+
+  /**
+   * Finds a school invite by token hash under tenant context.
+   */
+  async findSchoolInviteByTokenHash(schoolId: string, tokenHash: string) {
+    return this.prisma.withTenant(schoolId, async (tx) => {
+      return tx.schoolInvite.findFirst({
+        where: {
+          schoolId,
+          tokenHash,
+          deletedAt: null,
+        },
+        include: {
+          role: {
+            include: {
+              rolePermissions: {
+                include: { permission: true },
+              },
+            },
+          },
+        },
+      });
+    });
+  }
+
+  /**
+   * Consumes an invitation, creates the user, assigns the role, and updates invite used_at in a single transaction.
+   */
+  async consumeInviteAndCreateUser(params: {
+    schoolId: string;
+    inviteId: string;
+    roleId: string;
+    email: string;
+    firstName: string;
+    lastName: string;
+    passwordHash: string;
+  }) {
+    return this.prisma.withTenant(params.schoolId, async (tx) => {
+      // 1. Create active user with email_verified_at set
+      const user = await tx.user.create({
+        data: {
+          schoolId: params.schoolId,
+          email: params.email,
+          firstName: params.firstName,
+          lastName: params.lastName,
+          passwordHash: params.passwordHash,
+          isActive: true,
+          mustChangePassword: false,
+          isTwoFactorEnabled: false,
+          emailVerifiedAt: new Date(),
+        },
+      });
+
+      // 2. Assign role
+      await tx.userRole.create({
+        data: {
+          schoolId: params.schoolId,
+          userId: user.id,
+          roleId: params.roleId,
+        },
+      });
+
+      // 3. Mark invite used
+      await tx.schoolInvite.update({
+        where: { id: params.inviteId },
+        data: { usedAt: new Date() },
+      });
+
+      return user;
+    });
+  }
 }

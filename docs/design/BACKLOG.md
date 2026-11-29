@@ -138,6 +138,30 @@ Deferred maintenance chores and dependency upgrades scheduled for execution at t
 - **Checklist Item**:
   - Wrap the database state mutation (`deletedAt: new Date()`) and subsequent assertions in a `try...finally` block (or handle cleanup in `afterEach`) to ensure `deletedAt` is unconditionally restored to `null` even if intermediate test assertions fail or throw unexpected errors.
 
+### 23. Revisit List of 2FA-Required Roles at Later Phases
+- **Context**: In Phase 13b-2, mandatory 2FA enrollment is derived at guard-level from sensitive permissions (`SENSITIVE_PERMISSIONS`), covering `platform_admin`, `principal`, and `accountant`.
+- **Checklist Item**:
+  - Revisit the list of roles and permissions mandating two-factor authentication as subsequent domain modules (e.g. examination management, student medical and counseling records, payroll) are introduced in later phases.
+  - Extend `SENSITIVE_PERMISSIONS` (e.g. `finance.payment.record`, `people.student.write`, `people.staff.write`, `identity.user.read`, `identity.audit.read`) when revisiting this list.
+  - Evaluate whether additional administrative roles (such as `exam_coordinator` or HR personnel) should require mandatory 2FA enrollment upon joining or role assignment.
+
+### 24. Refuse `POST /api/v1/auth/2fa/disable` for Roles Requiring 2FA
+- **Context**: Users holding roles with `SENSITIVE_PERMISSIONS` are required to maintain 2FA enrollment.
+- **Checklist Item**:
+  - Reject `POST /api/v1/auth/2fa/disable` with HTTP 403 (`TWO_FACTOR_MANDATORY` / `ForbiddenException`) when the authenticated user's effective permissions satisfy `requiresTwoFactor(permissions)`.
+
+### 25. Invalidate Older Pending Invites & Add Invite Revoke Route
+- **Context**: In Phase 13b-2a, `school_invites` supports `revoked_at` and `tenancy.invite.revoke` is defined in the permission catalog, but no revoke HTTP route is wired yet.
+- **Checklist Item**:
+  - When issuing a new invite for `(school_id, email)`, automatically invalidate (`revoked_at = CURRENT_TIMESTAMP(3)`) any older pending (`used_at IS NULL AND revoked_at IS NULL`) invites for the same `(school_id, email)`.
+  - Add an invite revocation endpoint guarded by `@RequirePermission("tenancy.invite.revoke")`.
+
+### 26. Purge Job for Used/Expired `school_invites`
+- **Context**: `school_invites` stores personal data (`email`, `first_name`, `last_name`) for onboarding invitations.
+- **Checklist Item**:
+  - Implement a scheduled purge/anonymization job for used and expired `school_invites` records according to the retention policy (`TODO-REAL-DATA`).
+
+
 
 
 

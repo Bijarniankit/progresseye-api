@@ -2254,4 +2254,88 @@ describe("Phase 12a: Authentication & Sessions E2E Attack-Case Suite", () => {
       expect(res.body.detail ?? res.body.message).toMatch(/Invalid or expired token/i);
     });
   });
+
+  describe("System Tenant Slug & Token Refusal on Tenant Auth Routes (BACKLOG Item 21)", () => {
+    const SYSTEM_TENANT_ID = "00000000-0000-0000-0000-000000000001";
+    const SYSTEM_TENANT_NIL_ID = "00000000-0000-0000-0000-000000000000";
+
+    it("POST /api/v1/auth/login: rejects system-platform slug with generic 401 and no token/cookie", async () => {
+      const res = await request(app.getHttpServer())
+        .post("/api/v1/auth/login")
+        .set("X-Forwarded-For", "198.51.100.201")
+        .send({
+          schoolSlug: "system-platform",
+          email: "admin@progresseye.internal",
+          password: "AnyPassword12345!",
+        })
+        .expect(401);
+
+      expect(res.body.message ?? res.body.detail).toMatch(/Invalid credentials/i);
+      expect(res.body.accessToken).toBeUndefined();
+      expect(res.headers["set-cookie"]).toBeUndefined();
+    });
+
+    it("POST /api/v1/auth/forgot-password: returns generic message for system-platform slug without sending email", async () => {
+      const res = await request(app.getHttpServer())
+        .post("/api/v1/auth/forgot-password")
+        .set("X-Forwarded-For", "198.51.100.202")
+        .send({
+          schoolSlug: "system-platform",
+          email: "admin@progresseye.internal",
+        })
+        .expect(200);
+
+      expect(res.body.message).toContain("If an account matches that email");
+    });
+
+    it("POST /api/v1/auth/verify-email/resend: returns generic message for system-platform slug without sending email", async () => {
+      const res = await request(app.getHttpServer())
+        .post("/api/v1/auth/verify-email/resend")
+        .set("X-Forwarded-For", "198.51.100.203")
+        .send({
+          schoolSlug: "system-platform",
+          email: "admin@progresseye.internal",
+        })
+        .expect(200);
+
+      expect(res.body.message).toContain("If an account matches that email");
+    });
+
+    it("POST /api/v1/auth/reset-password: unconditionally rejects system tenant compound token (400)", async () => {
+      const res = await request(app.getHttpServer())
+        .post("/api/v1/auth/reset-password")
+        .set("X-Forwarded-For", "198.51.100.204")
+        .send({
+          token: `${SYSTEM_TENANT_ID}.somerandomhexlifecycledummytoken32bytes`,
+          newPassword: "NewValidPassword123!",
+        })
+        .expect(400);
+
+      expect(res.body.detail ?? res.body.message).toMatch(/Invalid or expired token/i);
+    });
+
+    it("POST /api/v1/auth/verify-email: unconditionally rejects system tenant compound token (400)", async () => {
+      const res = await request(app.getHttpServer())
+        .post("/api/v1/auth/verify-email")
+        .set("X-Forwarded-For", "198.51.100.205")
+        .send({
+          token: `${SYSTEM_TENANT_ID}.somerandomhexlifecycledummytoken32bytes`,
+        })
+        .expect(400);
+
+      expect(res.body.detail ?? res.body.message).toMatch(/Invalid or expired token/i);
+    });
+
+    it("POST /api/v1/auth/refresh: rejects refresh cookie naming system tenant (401)", async () => {
+      const systemRefreshCookie = `pe_refresh_token=${SYSTEM_TENANT_ID}.randomtokenhashstring48bytesurlsafe`;
+      const res = await request(app.getHttpServer())
+        .post("/api/v1/auth/refresh")
+        .set("Cookie", systemRefreshCookie)
+        .set("X-Forwarded-For", "198.51.100.206")
+        .send({})
+        .expect(401);
+
+      expect(res.body.accessToken).toBeUndefined();
+    });
+  });
 });

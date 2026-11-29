@@ -46,9 +46,12 @@ export class ProblemExceptionFilter implements ExceptionFilter {
     };
 
     if (status >= 500) {
+      const errDetail =
+        exception instanceof Error
+          ? `${exception.name}: ${exception.message}\n${exception.stack}`
+          : String(exception);
       this.logger.error(
-        `[${traceId}] 5xx Error at ${request.method} ${request.url}: ${detail}`,
-        exception instanceof Error ? exception.stack : undefined,
+        `[${traceId}] 5xx Error at ${request.method} ${request.url}: ${detail} | ${errDetail}`,
       );
     } else {
       this.logger.warn(

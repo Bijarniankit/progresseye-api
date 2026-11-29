@@ -18,6 +18,7 @@ import { RequirePermission } from "../../../common/decorators/require-permission
 import { PoliciesGuard } from "../../../common/guards/policies.guard";
 import { ZodValidationPipe } from "../../../common/pipes/zod-validation.pipe";
 import { RoleService } from "../application/role.service";
+import { type CreateStaffInviteDto, CreateStaffInviteSchema } from "../dto/invite.dto";
 import {
   type AssignRoleDto,
   assignRoleSchema,
@@ -155,5 +156,28 @@ export class RoleController {
   @ApiResponse({ status: 200, description: "Effective permissions and role slugs" })
   async getEffectivePermissionsForMe(@Req() req: AuthenticatedRequest) {
     return this.roleService.getEffectivePermissionsForMe(req.user.schoolId, req.user.userId);
+  }
+
+  @Post("invites")
+  @HttpCode(HttpStatus.CREATED)
+  @RequirePermission("create", "tenancy.invite")
+  @ApiOperation({ summary: "Create and dispatch onboarding invite for a staff member" })
+  @ApiResponse({ status: 201, description: "Invitation created and dispatched" })
+  @ApiResponse({ status: 400, description: "Validation error" })
+  @ApiResponse({
+    status: 403,
+    description: "Forbidden: insufficient permissions or forbidden role",
+  })
+  @ApiResponse({ status: 404, description: "Role or school not found" })
+  async createStaffInvite(
+    @Body(new ZodValidationPipe(CreateStaffInviteSchema)) dto: CreateStaffInviteDto,
+    @Req() req: AuthenticatedRequest,
+  ) {
+    const clientIp = req.ip || "127.0.0.1";
+    const userAgent = req.headers["user-agent"];
+    return this.roleService.createStaffInvite(req.user.schoolId, req.user.userId, dto, {
+      ip: clientIp,
+      userAgent,
+    });
   }
 }

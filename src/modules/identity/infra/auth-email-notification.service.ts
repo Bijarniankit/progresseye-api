@@ -16,9 +16,11 @@ import {
 } from "../../public/domain/notification/email-delivery.service";
 
 export interface AuthEmailJobPayload {
-  type: "PASSWORD_RESET" | "EMAIL_VERIFICATION";
+  type: "PASSWORD_RESET" | "EMAIL_VERIFICATION" | "SCHOOL_INVITE";
   to: string;
   compoundToken: string;
+  schoolName?: string;
+  roleName?: string;
 }
 
 export const AUTH_EMAIL_QUEUE = "auth-email-notifications";
@@ -183,6 +185,45 @@ export class AuthEmailNotificationService implements OnModuleInit, OnModuleDestr
     });
   }
 
+  /**
+   * Enqueues or delivers an onboarding invitation email.
+   * Token is placed in URL fragment (#token=...), never in query string.
+   */
+  async sendInviteEmail(
+    to: string,
+    compoundToken: string,
+    schoolName: string,
+    roleName: string,
+  ): Promise<void> {
+    if (this.queue) {
+      try {
+        await this.queue.add("send-school-invite", {
+          type: "SCHOOL_INVITE",
+          to,
+          compoundToken,
+          schoolName,
+          roleName,
+        });
+        return;
+      } catch (err) {
+        this.logger.warn({
+          event: "auth_email_queue_error",
+          message: "Failed to enqueue school invite email, attempting direct delivery",
+          error: (err as Error).message,
+        });
+      }
+    }
+
+    // Direct fallback if queue not active
+    await this.processJob({
+      type: "SCHOOL_INVITE",
+      to,
+      compoundToken,
+      schoolName,
+      roleName,
+    });
+  }
+
   private async processJob(payload: AuthEmailJobPayload): Promise<void> {
     if (!this.emailDeliveryService) return;
 
@@ -201,6 +242,16 @@ export class AuthEmailNotificationService implements OnModuleInit, OnModuleDestr
         subject: "Verify Your ProgressEye Email",
         text: `Please verify your email address for ProgressEye using the following link:\n\n${verifyUrl}\n\nThis link will expire in 24 hours.`,
         html: `<p>Please verify your email address for ProgressEye.</p><p><a href="${verifyUrl}">Verify Email</a></p><p>This link will expire in 24 hours.</p>`,
+      });
+    } else if (payload.type === "SCHOOL_INVITE") {
+      const inviteUrl = `${this.appPublicUrl}/auth/invite#token=${payload.compoundToken}`;
+      const schoolName = payload.schoolName || "your school";
+      const roleName = payload.roleName || "Staff Member";
+      await this.emailDeliveryService.sendEmail({
+        to: payload.to,
+        subject: `You have been invited to join ${schoolName} on ProgressEye`,
+        text: `You have been invited to join ${schoolName} as a ${roleName} on ProgressEye.\n\nPlease accept your invitation and set up your account using the following link:\n\n${inviteUrl}\n\nThis invitation link will expire in 7 days. If you were not expecting this invitation, please ignore this email.`,
+        html: `<p>You have been invited to join <strong>${schoolName}</strong> as a <strong>${roleName}</strong> on ProgressEye.</p><p><a href="${inviteUrl}">Accept Invitation</a></p><p>This invitation link will expire in 7 days. If you were not expecting this invitation, please ignore this email.</p>`,
       });
     }
   }

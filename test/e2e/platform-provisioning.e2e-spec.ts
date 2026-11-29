@@ -823,20 +823,30 @@ describe("Phase 13b-1: Platform Provisioning E2E Suite", () => {
         return;
       }
 
-      await prisma.$executeRaw`SELECT set_config('app.current_school_id', ${SYSTEM_TENANT_ID}, true)`;
-      await prisma.user.update({
-        where: { id: testAdminUser.id },
-        data: { deletedAt: new Date() },
-      });
+      try {
+        await prisma.$executeRaw`SELECT set_config('app.current_school_id', ${SYSTEM_TENANT_ID}, true)`;
+        await prisma.user.update({
+          where: { id: testAdminUser.id },
+          data: { deletedAt: new Date() },
+        });
 
-      const res = await request(app.getHttpServer())
-        .post("/api/v1/platform/schools")
-        .set("Authorization", `Bearer ${testAdminToken}`)
-        .set("Connection", "close")
-        .send({ name: "Soft Deleted Test", slug: `soft-del-${Date.now()}` });
+        const res = await request(app.getHttpServer())
+          .post("/api/v1/platform/schools")
+          .set("Authorization", `Bearer ${testAdminToken}`)
+          .set("Connection", "close")
+          .send({ name: "Soft Deleted Test", slug: `soft-del-${Date.now()}` });
 
-      expect(res.status).toBe(401);
-      expect(res.body.message ?? res.body.detail).toMatch(/inactive or not found/i);
+        expect(res.status).toBe(401);
+        expect(res.body.message ?? res.body.detail).toMatch(/inactive or not found/i);
+      } finally {
+        await prisma.$executeRaw`SELECT set_config('app.current_school_id', ${SYSTEM_TENANT_ID}, true)`;
+        await prisma.user
+          .update({
+            where: { id: testAdminUser.id },
+            data: { deletedAt: null },
+          })
+          .catch(() => {});
+      }
     });
 
     it("should reject request with 403 when platform_admin role is removed", async () => {
@@ -845,18 +855,45 @@ describe("Phase 13b-1: Platform Provisioning E2E Suite", () => {
         return;
       }
 
-      await prisma.$executeRaw`SELECT set_config('app.current_school_id', ${SYSTEM_TENANT_ID}, true)`;
-      await prisma.userRole.deleteMany({
-        where: { userId: testAdminUser.id, schoolId: SYSTEM_TENANT_ID },
+      const platformRole = await prisma.role.findFirst({
+        where: { schoolId: SYSTEM_TENANT_ID, slug: "platform_admin" },
       });
 
-      const res = await request(app.getHttpServer())
-        .post("/api/v1/platform/schools")
-        .set("Authorization", `Bearer ${testAdminToken}`)
-        .send({ name: "Role Removed Test", slug: `no-role-${Date.now()}` });
+      try {
+        await prisma.$executeRaw`SELECT set_config('app.current_school_id', ${SYSTEM_TENANT_ID}, true)`;
+        await prisma.userRole.deleteMany({
+          where: { userId: testAdminUser.id, schoolId: SYSTEM_TENANT_ID },
+        });
 
-      expect(res.status).toBe(403);
-      expect(res.body.message ?? res.body.detail).toMatch(/role has been revoked/i);
+        const res = await request(app.getHttpServer())
+          .post("/api/v1/platform/schools")
+          .set("Authorization", `Bearer ${testAdminToken}`)
+          .send({ name: "Role Removed Test", slug: `no-role-${Date.now()}` });
+
+        expect(res.status).toBe(403);
+        expect(res.body.message ?? res.body.detail).toMatch(/role has been revoked/i);
+      } finally {
+        if (platformRole) {
+          await prisma.$executeRaw`SELECT set_config('app.current_school_id', ${SYSTEM_TENANT_ID}, true)`;
+          await prisma.userRole
+            .upsert({
+              where: {
+                schoolId_userId_roleId: {
+                  schoolId: SYSTEM_TENANT_ID,
+                  userId: testAdminUser.id,
+                  roleId: platformRole.id,
+                },
+              },
+              create: {
+                schoolId: SYSTEM_TENANT_ID,
+                userId: testAdminUser.id,
+                roleId: platformRole.id,
+              },
+              update: {},
+            })
+            .catch(() => {});
+        }
+      }
     });
 
     it("should reject request with 401 when platform admin session is revoked", async () => {
