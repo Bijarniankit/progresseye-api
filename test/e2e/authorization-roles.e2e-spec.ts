@@ -1,3 +1,4 @@
+import { execSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { Writable } from "node:stream";
@@ -1805,134 +1806,216 @@ describe("Phase 13a: Authorization & Role Designer E2E Suite", () => {
         return;
       }
 
-      const schoolM1 = uuidv7();
-      const schoolM2 = uuidv7();
-
-      // Seed 2 schools with old 13a permissions (parent with finance.payment.record, 5 trimmed roles with people.student.read)
-      await prisma.school.createMany({
-        data: [
-          {
-            id: schoolM1,
-            name: "Matrix School 1",
-            slug: `matrix-1-${Date.now().toString().slice(-5)}`,
-            isActive: true,
-          },
-          {
-            id: schoolM2,
-            name: "Matrix School 2",
-            slug: `matrix-2-${Date.now().toString().slice(-5)}`,
-            isActive: true,
-          },
-        ],
-      });
-
-      const recordPerm = await prisma.permission.findUnique({
-        where: { code: "finance.payment.record" },
-      });
-      const studentReadPerm = await prisma.permission.findUnique({
-        where: { code: "people.student.read" },
-      });
-      expect(recordPerm).toBeTruthy();
-      expect(studentReadPerm).toBeTruthy();
-
-      const trimmedSlugs = [
-        "librarian",
-        "transport_manager",
-        "hostel_warden",
-        "nurse",
-        "counselor",
-      ];
-
-      for (const sId of [schoolM1, schoolM2]) {
-        await roleService.seedBuiltInRolesForSchool(sId);
-        // Revert parent to old state (finance.payment.record, remove finance.payment.pay)
-        const parentRole = await prisma.role.findFirst({
-          where: { schoolId: sId, slug: "parent" },
-        });
-        const payPerm = await prisma.permission.findUnique({
-          where: { code: "finance.payment.pay" },
-        });
-        await prisma.$executeRaw`SELECT set_config('app.current_school_id', ${sId}, true)`;
-        if (payPerm && parentRole) {
-          await prisma.rolePermission.deleteMany({
-            where: { schoolId: sId, roleId: parentRole.id, permissionId: payPerm.id },
-          });
-        }
-        if (recordPerm && parentRole) {
-          await prisma.rolePermission.create({
-            data: { schoolId: sId, roleId: parentRole.id, permissionId: recordPerm.id },
-          });
-        }
-        // Give people.student.read back to the 5 trimmed roles
-        for (const slug of trimmedSlugs) {
-          const r = await prisma.role.findFirst({ where: { schoolId: sId, slug } });
-          if (r && studentReadPerm) {
-            await prisma.rolePermission.create({
-              data: { schoolId: sId, roleId: r.id, permissionId: studentReadPerm.id },
-            });
-          }
-        }
-      }
-
-      // Extract sections 3 & 4 from the migration.sql file
-      const migrationPath = path.resolve(
-        __dirname,
-        "../../prisma/migrations/20261113000000_phase13b2_matrix_and_school_invites/migration.sql",
-      );
-      const migrationSql = fs.readFileSync(migrationPath, "utf8");
-      const matrixSqlStart = migrationSql.indexOf("-- 3. Canonical Permission Catalog update");
-      expect(matrixSqlStart).toBeGreaterThan(-1);
-      const matrixSql = migrationSql.slice(matrixSqlStart);
-
       const dbUrlStr = process.env.DATABASE_URL ?? "postgresql://postgres@localhost:5432/test_db";
+      const dbUrlBase = dbUrlStr.substring(0, dbUrlStr.lastIndexOf("/"));
       const urlObj = new URL(dbUrlStr);
       const ownerSecret = process.env.OWNER_ROLE_SECRET ?? "";
       const ownerAuth = ownerSecret ? `:${ownerSecret}` : "";
-      const ownerDbUrl =
-        process.env.OWNER_DATABASE_URL ??
-        `postgresql://progresseye_owner${ownerAuth}@${urlObj.hostname}:${urlObj.port || "5432"}${urlObj.pathname}`;
+      const tempDbName = "test_e2e_matrix_mig";
+      const tempDbUrl = `${dbUrlBase}/${tempDbName}`;
+      const ownerTempDbUrl = `postgresql://progresseye_owner${ownerAuth}@${urlObj.hostname}:${urlObj.port || "5432"}/${tempDbName}`;
 
-      const ownerPrisma = new PrismaClient({ datasources: { db: { url: ownerDbUrl } } });
-      await ownerPrisma.$connect();
+      const adminPrisma = new PrismaClient({
+        datasources: { db: { url: `${dbUrlBase}/postgres` } },
+      });
+      await adminPrisma.$connect();
+      await adminPrisma.$executeRawUnsafe(`DROP DATABASE IF EXISTS ${tempDbName};`);
+      await adminPrisma.$executeRawUnsafe(`CREATE DATABASE ${tempDbName};`);
+
+      const tempPrisma = new PrismaClient({ datasources: { db: { url: tempDbUrl } } });
+      await tempPrisma.$connect();
+
+      const migrationsDir = path.resolve(__dirname, "../../prisma/migrations");
+      const baselineMigrations = [
+        "20261012000000_enable_postgresql_extensions",
+        "20261024000000_create_public_leads",
+        "20261024010000_add_notified_at_to_leads",
+        "20261102000000_tenancy_and_row_level_security",
+        "20261108000000_auth_and_session_foundation",
+        "20261109000000_account_lifecycle_and_reset_tokens",
+        "20261110000000_two_factor_auth_and_recovery_codes",
+        "20261111000000_platform_provisioning_and_system_tenant",
+      ];
 
       try {
-        // Execute migration SQL as progresseye_owner under FORCE RLS
-        const statements = matrixSql
-          .split(/(?<=END \$\$;|ON CONFLICT \("code"\) DO NOTHING;)/)
-          .map((s) => s.trim())
-          .filter((s) => s.length > 0);
-
-        for (const stmt of statements) {
-          await ownerPrisma.$executeRawUnsafe(stmt);
+        for (const mig of baselineMigrations) {
+          const migFile = path.join(migrationsDir, mig, "migration.sql");
+          execSync(`pnpm prisma db execute --file "${migFile}" --url "${tempDbUrl}"`, {
+            encoding: "utf8",
+          });
         }
 
-        // Re-run to verify idempotency
-        for (const stmt of statements) {
-          await ownerPrisma.$executeRawUnsafe(stmt);
+        const schoolM1 = uuidv7();
+        const schoolM2 = uuidv7();
+        const trimmedSlugs = [
+          "librarian",
+          "transport_manager",
+          "hostel_warden",
+          "nurse",
+          "counselor",
+        ];
+
+        // Seed 2 schools with old 13a permissions + teacher & principal negative controls
+        await tempPrisma.$executeRawUnsafe(`
+          INSERT INTO schools (id, slug, name, is_active, updated_at)
+          VALUES
+            ('${schoolM1}'::uuid, 'matrix-1', 'Matrix School 1', true, CURRENT_TIMESTAMP),
+            ('${schoolM2}'::uuid, 'matrix-2', 'Matrix School 2', true, CURRENT_TIMESTAMP);
+        `);
+
+        await tempPrisma.$executeRawUnsafe(`
+          INSERT INTO permissions (id, code, module, description, created_at)
+          VALUES
+            (gen_random_uuid(), 'finance.payment.record', 'finance', 'Record fee payments', CURRENT_TIMESTAMP),
+            (gen_random_uuid(), 'people.student.read', 'people', 'View student directory', CURRENT_TIMESTAMP),
+            (gen_random_uuid(), 'tenancy.school.update', 'tenancy', 'Update school settings', CURRENT_TIMESTAMP)
+          ON CONFLICT (code) DO NOTHING;
+        `);
+
+        for (const sId of [schoolM1, schoolM2]) {
+          // Parent with old finance.payment.record
+          await tempPrisma.$executeRawUnsafe(`
+            INSERT INTO roles (id, school_id, name, slug, is_system, created_at, updated_at)
+            VALUES (gen_random_uuid(), '${sId}'::uuid, 'Parent', 'parent', true, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);
+          `);
+          await tempPrisma.$executeRawUnsafe(`
+            INSERT INTO role_permissions (id, school_id, role_id, permission_id, created_at)
+            VALUES (
+              gen_random_uuid(),
+              '${sId}'::uuid,
+              (SELECT id FROM roles WHERE school_id = '${sId}'::uuid AND slug = 'parent'),
+              (SELECT id FROM permissions WHERE code = 'finance.payment.record'),
+              CURRENT_TIMESTAMP
+            );
+          `);
+
+          // 5 trimmed roles with people.student.read
+          for (const slug of trimmedSlugs) {
+            await tempPrisma.$executeRawUnsafe(`
+              INSERT INTO roles (id, school_id, name, slug, is_system, created_at, updated_at)
+              VALUES (gen_random_uuid(), '${sId}'::uuid, '${slug}', '${slug}', true, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);
+            `);
+            await tempPrisma.$executeRawUnsafe(`
+              INSERT INTO role_permissions (id, school_id, role_id, permission_id, created_at)
+              VALUES (
+                gen_random_uuid(),
+                '${sId}'::uuid,
+                (SELECT id FROM roles WHERE school_id = '${sId}'::uuid AND slug = '${slug}'),
+                (SELECT id FROM permissions WHERE code = 'people.student.read'),
+                CURRENT_TIMESTAMP
+              );
+            `);
+          }
+
+          // Teacher (negative control: must keep people.student.read)
+          await tempPrisma.$executeRawUnsafe(`
+            INSERT INTO roles (id, school_id, name, slug, is_system, created_at, updated_at)
+            VALUES (gen_random_uuid(), '${sId}'::uuid, 'Teacher', 'teacher', true, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);
+          `);
+          await tempPrisma.$executeRawUnsafe(`
+            INSERT INTO role_permissions (id, school_id, role_id, permission_id, created_at)
+            VALUES (
+              gen_random_uuid(),
+              '${sId}'::uuid,
+              (SELECT id FROM roles WHERE school_id = '${sId}'::uuid AND slug = 'teacher'),
+              (SELECT id FROM permissions WHERE code = 'people.student.read'),
+              CURRENT_TIMESTAMP
+            );
+          `);
+
+          // Principal (negative control: must remain untouched)
+          await tempPrisma.$executeRawUnsafe(`
+            INSERT INTO roles (id, school_id, name, slug, is_system, created_at, updated_at)
+            VALUES (gen_random_uuid(), '${sId}'::uuid, 'Principal', 'principal', true, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);
+          `);
+          await tempPrisma.$executeRawUnsafe(`
+            INSERT INTO role_permissions (id, school_id, role_id, permission_id, created_at)
+            VALUES (
+              gen_random_uuid(),
+              '${sId}'::uuid,
+              (SELECT id FROM roles WHERE school_id = '${sId}'::uuid AND slug = 'principal'),
+              (SELECT id FROM permissions WHERE code = 'tenancy.school.update'),
+              CURRENT_TIMESTAMP
+            );
+          `);
+        }
+
+        // Positive control: assert old state BEFORE running migration
+        for (const sId of [schoolM1, schoolM2]) {
+          const oldParentPerms = await tempPrisma.$queryRaw<Array<{ code: string }>>`
+            SELECT p.code FROM role_permissions rp
+            JOIN roles r ON r.id = rp.role_id
+            JOIN permissions p ON p.id = rp.permission_id
+            WHERE rp.school_id = ${sId}::uuid AND r.slug = 'parent'
+          `;
+          expect(oldParentPerms.map((p) => p.code)).toEqual(["finance.payment.record"]);
+
+          const oldTrimmed = await tempPrisma.$queryRaw<Array<{ slug: string }>>`
+            SELECT r.slug FROM role_permissions rp
+            JOIN roles r ON r.id = rp.role_id
+            JOIN permissions p ON p.id = rp.permission_id
+            WHERE rp.school_id = ${sId}::uuid
+              AND r.slug IN ('librarian', 'transport_manager', 'hostel_warden', 'nurse', 'counselor')
+              AND p.code = 'people.student.read'
+          `;
+          expect(oldTrimmed).toHaveLength(5);
+        }
+
+        await tempPrisma.$executeRawUnsafe(`GRANT ALL ON SCHEMA public TO progresseye_owner;`);
+
+        // Execute the WHOLE 20261113000000 migration.sql file as progresseye_owner (no regex splitting; fails loudly)
+        const migrationPath = path.join(
+          migrationsDir,
+          "20261113000000_phase13b2_matrix_and_school_invites",
+          "migration.sql",
+        );
+        execSync(`pnpm prisma db execute --file "${migrationPath}" --url "${ownerTempDbUrl}"`, {
+          encoding: "utf8",
+        });
+
+        // Verify both schools updated + negative controls (teacher & principal) untouched
+        for (const sId of [schoolM1, schoolM2]) {
+          const parentPerms = await tempPrisma.$queryRaw<Array<{ code: string }>>`
+            SELECT p.code FROM role_permissions rp
+            JOIN roles r ON r.id = rp.role_id
+            JOIN permissions p ON p.id = rp.permission_id
+            WHERE rp.school_id = ${sId}::uuid AND r.slug = 'parent'
+          `;
+          const parentCodes = parentPerms.map((p) => p.code);
+          expect(parentCodes).toContain("finance.payment.pay");
+          expect(parentCodes).not.toContain("finance.payment.record");
+
+          const trimmedWithStudentRead = await tempPrisma.$queryRaw<Array<{ slug: string }>>`
+            SELECT r.slug FROM role_permissions rp
+            JOIN roles r ON r.id = rp.role_id
+            JOIN permissions p ON p.id = rp.permission_id
+            WHERE rp.school_id = ${sId}::uuid
+              AND r.slug IN ('librarian', 'transport_manager', 'hostel_warden', 'nurse', 'counselor')
+              AND p.code = 'people.student.read'
+          `;
+          expect(trimmedWithStudentRead).toHaveLength(0);
+
+          const teacherPerms = await tempPrisma.$queryRaw<Array<{ code: string }>>`
+            SELECT p.code FROM role_permissions rp
+            JOIN roles r ON r.id = rp.role_id
+            JOIN permissions p ON p.id = rp.permission_id
+            WHERE rp.school_id = ${sId}::uuid AND r.slug = 'teacher'
+          `;
+          expect(teacherPerms.map((p) => p.code)).toContain("people.student.read");
+
+          const principalPerms = await tempPrisma.$queryRaw<Array<{ code: string }>>`
+            SELECT p.code FROM role_permissions rp
+            JOIN roles r ON r.id = rp.role_id
+            JOIN permissions p ON p.id = rp.permission_id
+            WHERE rp.school_id = ${sId}::uuid AND r.slug = 'principal'
+          `;
+          expect(principalPerms.map((p) => p.code)).toContain("tenancy.school.update");
         }
       } finally {
-        await ownerPrisma.$disconnect();
+        await tempPrisma.$disconnect();
+        await adminPrisma.$executeRawUnsafe(`DROP DATABASE IF EXISTS ${tempDbName} WITH (FORCE);`);
+        await adminPrisma.$disconnect();
       }
-
-      // Verify both schools were updated cleanly
-      for (const sId of [schoolM1, schoolM2]) {
-        const parentPerms = await prisma.rolePermission.findMany({
-          where: { schoolId: sId, role: { slug: "parent" } },
-          include: { permission: true },
-        });
-        const parentCodes = parentPerms.map((rp) => rp.permission.code);
-        expect(parentCodes).toContain("finance.payment.pay");
-        expect(parentCodes).not.toContain("finance.payment.record");
-
-        const trimmedWithStudentRead = await prisma.rolePermission.findMany({
-          where: {
-            schoolId: sId,
-            role: { slug: { in: trimmedSlugs } },
-            permission: { code: "people.student.read" },
-          },
-        });
-        expect(trimmedWithStudentRead).toHaveLength(0);
-      }
-    });
+    }, 60000);
   });
 });

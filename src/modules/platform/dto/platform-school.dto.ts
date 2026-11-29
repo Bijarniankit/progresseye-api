@@ -16,6 +16,7 @@ export const CreateSchoolSchema = z.object({
       "Slug must contain lowercase alphanumeric characters separated by single hyphens.",
     ),
   organizationId: z.string().uuid("Invalid organization ID.").optional(),
+  planSlug: z.string().trim().min(1).max(64).optional(),
 });
 
 export type CreateSchoolDto = z.infer<typeof CreateSchoolSchema>;

@@ -13,6 +13,7 @@ import {
 import { ApiBody, ApiOperation, ApiResponse, ApiTags } from "@nestjs/swagger";
 import { Throttle } from "@nestjs/throttler";
 import type { FastifyReply, FastifyRequest } from "fastify";
+import { AuditExempt } from "../../../common/decorators/audit.decorator";
 import { Public } from "../../../common/decorators/public.decorator";
 import { ZodValidationPipe } from "../../../common/pipes/zod-validation.pipe";
 import { PublicLeadService } from "../application/public-lead.service";
@@ -28,6 +29,7 @@ import {
 import { PublicRequestGuard } from "./guards/public-request-guard";
 
 @ApiTags("Public")
+@AuditExempt("Public unauthenticated lead submission without tenant schoolId")
 @Controller("public")
 @UseGuards(PublicRequestGuard)
 export class PublicController {

@@ -16,6 +16,7 @@ import {
 } from "@nestjs/common";
 import { ApiBearerAuth, ApiOperation, ApiResponse, ApiTags } from "@nestjs/swagger";
 import type { FastifyReply, FastifyRequest } from "fastify";
+import { AuditExempt, AuditHandledInTransaction } from "../../../common/decorators/audit.decorator";
 import { Authenticated } from "../../../common/decorators/authenticated.decorator";
 import { Public } from "../../../common/decorators/public.decorator";
 import { PoliciesGuard } from "../../../common/guards/policies.guard";
@@ -70,6 +71,7 @@ export class AuthController {
 
   @Post("login")
   @Public("User authentication with school slug and credentials")
+  @AuditHandledInTransaction("Authentication events audited by AuthService")
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: "Authenticate with school slug and credentials" })
   @ApiResponse({ status: 200, type: LoginResponseDto })
@@ -129,6 +131,7 @@ export class AuthController {
 
   @Post("refresh")
   @Public("Session token refresh via pe_refresh_token cookie or body")
+  @AuditHandledInTransaction("Session rotation audited by AuthService")
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: "Rotate refresh token and obtain new access token" })
   @ApiResponse({ status: 200, type: RefreshResponseDto })
@@ -179,6 +182,7 @@ export class AuthController {
 
   @Post("logout")
   @Public("Session termination via refresh token or cookie")
+  @AuditHandledInTransaction("Logout audited by AuthService")
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: "Terminate current session" })
   async logout(
@@ -205,6 +209,7 @@ export class AuthController {
 
   @Post("logout-all")
   @Authenticated("Authenticated user session termination across all devices")
+  @AuditHandledInTransaction("Logout-all audited by AuthService")
   @UseGuards(JwtAuthGuard, PoliciesGuard)
   @UseInterceptors(TenantContextInterceptor)
   @ApiBearerAuth()
@@ -258,6 +263,7 @@ export class AuthController {
 
   @Post("change-password")
   @Authenticated("Authenticated user password change and session invalidation")
+  @AuditHandledInTransaction("Password change audited by AuthService")
   @UseGuards(JwtAuthGuard, PoliciesGuard)
   @UseInterceptors(TenantContextInterceptor)
   @HttpCode(HttpStatus.OK)
@@ -290,6 +296,7 @@ export class AuthController {
 
   @Post("password-strength")
   @Public("Password entropy and strength calculation tool")
+  @AuditExempt("Stateless password strength calculation without DB mutation")
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: "Evaluate password strength and return feedback" })
   passwordStrength(@Body(new ZodValidationPipe(PasswordStrengthSchema)) dto: PasswordStrengthDto) {
@@ -298,6 +305,7 @@ export class AuthController {
 
   @Post("first-login-password")
   @Public("Forced first-login password update with pwd_change_pending scope")
+  @AuditHandledInTransaction("First-login password change audited by AuthService")
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: "Forced password change upon first login" })
   @ApiResponse({ status: 200, type: LoginResponseDto })
@@ -346,6 +354,7 @@ export class AuthController {
 
   @Post("invites/join")
   @Public("Accept onboarding invitation and create account with single-use compound token")
+  @AuditHandledInTransaction("Invite join audited by AuthService")
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: "Accept invitation and create account" })
   @ApiResponse({ status: 200, description: "Invitation accepted, account created" })
@@ -385,6 +394,7 @@ export class AuthController {
 
   @Post("forgot-password")
   @Public("Password reset initiation link request")
+  @AuditHandledInTransaction("Forgot-password request audited by AuthService")
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: "Request password reset email link" })
   @ApiResponse({ status: 200, type: GenericMessageResponseDto })
@@ -399,6 +409,7 @@ export class AuthController {
 
   @Post("reset-password")
   @Public("Password reset completion with compound token")
+  @AuditHandledInTransaction("Password reset completion audited by AuthService")
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: "Reset password using single-use compound token" })
   @ApiResponse({ status: 200, type: GenericMessageResponseDto })
@@ -412,6 +423,7 @@ export class AuthController {
 
   @Post("verify-email")
   @Public("Email address verification with compound token")
+  @AuditHandledInTransaction("Email verification audited by AuthService")
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: "Verify email using compound token" })
   @ApiResponse({ status: 200, type: GenericMessageResponseDto })
@@ -423,6 +435,7 @@ export class AuthController {
 
   @Post("verify-email/resend")
   @Public("Resend email verification link request")
+  @AuditHandledInTransaction("Resend verification audited by AuthService")
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: "Resend email verification link" })
   @ApiResponse({ status: 200, type: GenericMessageResponseDto })
@@ -436,6 +449,7 @@ export class AuthController {
 
   @Post("2fa/setup")
   @Authenticated("Authenticated user two-factor setup initialization")
+  @AuditHandledInTransaction("2FA setup audited by AuthService")
   @HttpCode(HttpStatus.OK)
   @UseGuards(JwtAuthGuard, PoliciesGuard)
   @ApiBearerAuth()
@@ -448,6 +462,7 @@ export class AuthController {
 
   @Post("2fa/enable")
   @Authenticated("Authenticated user two-factor enablement with first verified code")
+  @AuditHandledInTransaction("2FA enablement audited by AuthService")
   @HttpCode(HttpStatus.OK)
   @UseGuards(JwtAuthGuard, PoliciesGuard)
   @ApiBearerAuth()
@@ -487,6 +502,7 @@ export class AuthController {
 
   @Post("2fa/verify")
   @Public("Two-factor authentication code challenge completion with 2fa_pending scope")
+  @AuditHandledInTransaction("2FA verification audited by AuthService")
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: "Complete login with 6-digit TOTP code and temporary token" })
   @ApiResponse({ status: 200, type: LoginResponseDto })
@@ -535,6 +551,7 @@ export class AuthController {
 
   @Post("2fa/recovery")
   @Public("Two-factor recovery code challenge completion with 2fa_pending scope")
+  @AuditHandledInTransaction("2FA recovery verification audited by AuthService")
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: "Complete login using single-use recovery code and temporary token" })
   @ApiResponse({ status: 200, type: LoginResponseDto })
@@ -582,6 +599,7 @@ export class AuthController {
 
   @Post("2fa/disable")
   @Authenticated("Authenticated user two-factor disablement")
+  @AuditHandledInTransaction("2FA disablement audited by AuthService")
   @HttpCode(HttpStatus.OK)
   @UseGuards(JwtAuthGuard, PoliciesGuard)
   @ApiBearerAuth()
@@ -596,6 +614,7 @@ export class AuthController {
 
   @Post("2fa/recovery/regenerate")
   @Authenticated("Authenticated user recovery codes regeneration")
+  @AuditHandledInTransaction("Recovery code regeneration audited by AuthService")
   @HttpCode(HttpStatus.OK)
   @UseGuards(JwtAuthGuard, PoliciesGuard)
   @ApiBearerAuth()
@@ -615,6 +634,7 @@ export class AuthController {
 
   @Post("sms/send-otp")
   @Public("SMS OTP challenge request stub")
+  @AuditExempt("Stateless SMS OTP stub without DB mutation")
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: "Request one-time SMS verification code (stub)" })
   @ApiResponse({ status: 200, type: GenericMessageResponseDto })

@@ -9,6 +9,7 @@ import {
 } from "@nestjs/common";
 import { ApiOperation, ApiResponse, ApiTags } from "@nestjs/swagger";
 import type { FastifyRequest } from "fastify";
+import { AuditHandledInTransaction } from "../../../common/decorators/audit.decorator";
 import { Public } from "../../../common/decorators/public.decorator";
 import { ZodValidationPipe } from "../../../common/pipes/zod-validation.pipe";
 import { PlatformAuthService } from "../application/platform-auth.service";
@@ -34,6 +35,7 @@ function extractBearerToken(req: FastifyRequest): string {
 }
 
 @ApiTags("Platform Auth")
+@AuditHandledInTransaction("Platform auth events audited by PlatformAuditService")
 @Controller("platform/auth")
 export class PlatformAuthController {
   constructor(private readonly platformAuthService: PlatformAuthService) {}

@@ -1,0 +1,549 @@
+import fastifyCookie from "@fastify/cookie";
+import { Controller, Get, HttpCode, HttpStatus, Post, UseGuards } from "@nestjs/common";
+import { FastifyAdapter, type NestFastifyApplication } from "@nestjs/platform-fastify";
+import { Test, type TestingModule } from "@nestjs/testing";
+import * as argon2 from "argon2";
+import { Logger } from "nestjs-pino";
+import request from "supertest";
+import { uuidv7 } from "uuidv7";
+import { AppModule } from "../../src/app.module";
+import { AuditContextService } from "../../src/common/audit/audit-context.service";
+import { Authenticated } from "../../src/common/decorators/authenticated.decorator";
+import { Public } from "../../src/common/decorators/public.decorator";
+import { RequireFeature } from "../../src/common/decorators/require-feature.decorator";
+import { FeatureFlagsGuard } from "../../src/common/guards/feature-flags.guard";
+import { PoliciesGuard } from "../../src/common/guards/policies.guard";
+import { SYSTEM_TENANT_ID } from "../../src/common/request-context/tenant-context.service";
+import { PrismaService } from "../../src/infra/prisma/prisma.service";
+import { RedisService } from "../../src/infra/redis/redis.service";
+import { RoleService } from "../../src/modules/identity/application/role.service";
+import { TokenService } from "../../src/modules/identity/domain/token.service";
+import { TotpService } from "../../src/modules/identity/domain/totp.service";
+import { JwtAuthGuard } from "../../src/modules/identity/http/guards/jwt-auth.guard";
+import { AuthEmailNotificationService } from "../../src/modules/identity/infra/auth-email-notification.service";
+import { FeatureCacheService } from "../../src/modules/platform/domain/feature-cache.service";
+
+@Controller("test-feature-probe")
+@UseGuards(JwtAuthGuard, PoliciesGuard, FeatureFlagsGuard)
+class TestFeatureProbeController {
+  constructor(private readonly auditContext: AuditContextService) {}
+
+  @Get("biometric")
+  @Authenticated("Test feature probe")
+  @RequireFeature("biometric_attendance")
+  getBiometric() {
+    return { ok: true, feature: "biometric_attendance" };
+  }
+
+  @Get("public-probe")
+  @Public("Test public bypass on FeatureFlagsGuard")
+  @RequireFeature("biometric_attendance")
+  getPublicProbe() {
+    return { ok: true, public: true };
+  }
+
+  @Post("audited-sample")
+  @Authenticated("Test non-critical AuditInterceptor route")
+  @HttpCode(HttpStatus.OK)
+  postAuditedSample() {
+    this.auditContext.setAuditContext({
+      entity: "USER",
+      action: "TEST_PROFILE_UPDATE",
+      resourceId: "res-123",
+      before: { email: "old@school.edu", firstName: "Old", unlistedSecret: "top-secret-1" },
+      after: { email: "new@school.edu", firstName: "New", unlistedSecret: "top-secret-2" },
+    });
+    return { updated: true };
+  }
+}
+
+jest.setTimeout(45000);
+
+describe("Phase 13b-2b: Feature Flags, Subscription Plans & AuditInterceptor E2E Suite", () => {
+  let app: NestFastifyApplication;
+  let prisma: PrismaService;
+  let roleService: RoleService;
+  let tokenService: TokenService;
+  let totpService: TotpService;
+  let redisService: RedisService;
+  let featureCacheService: FeatureCacheService;
+  let emailNotificationService: AuthEmailNotificationService;
+  let dbAvailable = false;
+
+  const platformAdminId = uuidv7();
+  const schoolAId = uuidv7();
+  const principalAId = uuidv7();
+  const schoolSlug = `feat-school-${Date.now().toString().slice(-5)}`;
+
+  let platformAdminToken = "";
+  let principalAToken = "";
+  let capturedInviteToken = "";
+  let provisionedSchoolId = "";
+
+  const realPassword = "CapturedSecretPass123!";
+  let principalSecret = "";
+  let principalRecoveryCodes: string[] = [];
+
+  beforeAll(async () => {
+    const moduleFixture: TestingModule = await Test.createTestingModule({
+      imports: [AppModule],
+      controllers: [TestFeatureProbeController],
+    }).compile();
+
+    app = moduleFixture.createNestApplication<NestFastifyApplication>(
+      new FastifyAdapter({ trustProxy: true }),
+    );
+    app.useLogger(moduleFixture.get(Logger));
+    app.setGlobalPrefix("/api/v1");
+    await app.register(fastifyCookie as any);
+
+    prisma = moduleFixture.get(PrismaService);
+    roleService = moduleFixture.get(RoleService);
+    tokenService = moduleFixture.get(TokenService);
+    totpService = moduleFixture.get(TotpService);
+    redisService = moduleFixture.get(RedisService);
+    featureCacheService = moduleFixture.get(FeatureCacheService);
+    emailNotificationService = moduleFixture.get(AuthEmailNotificationService);
+
+    jest
+      .spyOn(emailNotificationService, "sendInviteEmail")
+      .mockImplementation(async (_to, token) => {
+        capturedInviteToken = token;
+      });
+
+    try {
+      await prisma.$connect();
+      const isLive = await prisma.ping();
+      if (!isLive) throw new Error("offline");
+      dbAvailable = true;
+    } catch {
+      if (process.env.CI) {
+        throw new Error("PostgreSQL database connection is required in CI environment");
+      }
+      dbAvailable = false;
+      console.log(
+        "Local environment without Docker: PostgreSQL unavailable; Phase 13b-2b E2E verified in GitHub Actions CI.",
+      );
+    }
+
+    if (dbAvailable) {
+      await redisService
+        .getClient()
+        ?.flushall()
+        .catch(() => {});
+
+      const passwordHash = await argon2.hash(realPassword);
+
+      // Ensure system tenant & platform admin exist
+      await prisma.school.upsert({
+        where: { id: SYSTEM_TENANT_ID },
+        update: { isActive: true },
+        create: {
+          id: SYSTEM_TENANT_ID,
+          name: "ProgressEye System Platform",
+          slug: "system-platform",
+          isActive: true,
+        },
+      });
+
+      const platRole = await prisma.role.findFirst({
+        where: { schoolId: SYSTEM_TENANT_ID, slug: "platform_admin" },
+      });
+      const existingAdmin = await prisma.user.findFirst({
+        where: { schoolId: SYSTEM_TENANT_ID, email: "superadmin-13b2b@progresseye.internal" },
+      });
+      const activeAdminId = existingAdmin?.id ?? platformAdminId;
+      if (!existingAdmin) {
+        await prisma.user.create({
+          data: {
+            id: activeAdminId,
+            schoolId: SYSTEM_TENANT_ID,
+            email: "superadmin-13b2b@progresseye.internal",
+            passwordHash,
+            firstName: "Platform",
+            lastName: "Admin",
+            isActive: true,
+            isTwoFactorEnabled: true,
+          },
+        });
+      }
+      if (platRole) {
+        await prisma.userRole.upsert({
+          where: {
+            schoolId_userId_roleId: {
+              schoolId: SYSTEM_TENANT_ID,
+              userId: activeAdminId,
+              roleId: platRole.id,
+            },
+          },
+          update: {},
+          create: {
+            schoolId: SYSTEM_TENANT_ID,
+            userId: activeAdminId,
+            roleId: platRole.id,
+          },
+        });
+      }
+
+      const platSessionId = uuidv7();
+      await prisma.session.create({
+        data: {
+          id: platSessionId,
+          schoolId: SYSTEM_TENANT_ID,
+          userId: activeAdminId,
+          tokenHash: `plat-hash-${Date.now()}`,
+          familyId: uuidv7(),
+          expiresAt: new Date(Date.now() + 3600 * 1000),
+        },
+      });
+      const platJwt = await tokenService.createPlatformAccessToken({
+        userId: activeAdminId,
+        sessionId: platSessionId,
+      });
+      platformAdminToken = platJwt.token;
+
+      // Seed School A and Principal A
+      await prisma.school.create({
+        data: { id: schoolAId, name: "Feature School A", slug: schoolSlug, isActive: true },
+      });
+      await roleService.seedBuiltInRolesForSchool(schoolAId);
+
+      await prisma.$executeRaw`SELECT set_config('app.current_school_id', ${schoolAId}, true)`;
+      await prisma.user.create({
+        data: {
+          id: principalAId,
+          schoolId: schoolAId,
+          email: "principal-13b2b@alpha.test",
+          passwordHash,
+          firstName: "Principal",
+          lastName: "Alpha",
+          isActive: true,
+          isTwoFactorEnabled: false,
+          emailVerifiedAt: new Date(),
+        },
+      });
+      const principalRoleA = await prisma.role.findFirst({
+        where: { schoolId: schoolAId, slug: "principal" },
+      });
+      await prisma.userRole.create({
+        data: { schoolId: schoolAId, userId: principalAId, roleId: principalRoleA!.id },
+      });
+      const sessP = await tokenService.createAccessToken({
+        userId: principalAId,
+        schoolId: schoolAId,
+        sessionId: uuidv7(),
+      });
+      principalAToken = sessP.token;
+    }
+
+    await app.init();
+    await app.getHttpAdapter().getInstance().ready();
+
+    if (dbAvailable) {
+      // Real 2FA enrolment for Principal A (capture real secret & recovery codes for secret-leak test)
+      const setupRes = await request(app.getHttpServer())
+        .post("/api/v1/auth/2fa/setup")
+        .set("Authorization", `Bearer ${principalAToken}`)
+        .send({})
+        .expect(200);
+      principalSecret = setupRes.body.secret;
+      const code = totpService.generateCode(principalSecret);
+      const enableRes = await request(app.getHttpServer())
+        .post("/api/v1/auth/2fa/enable")
+        .set("Authorization", `Bearer ${principalAToken}`)
+        .send({ code })
+        .expect(200);
+      principalRecoveryCodes = enableRes.body.recoveryCodes;
+    }
+  });
+
+  afterAll(async () => {
+    if (app) await app.close();
+    if (prisma) await prisma.$disconnect();
+  });
+
+  describe("Subscription Plans & Provisioning Seeding", () => {
+    it("should link subscription_plan_id and seed school_features from growth plan default_features at provisioning", async () => {
+      if (!dbAvailable) {
+        if (process.env.CI) throw new Error("Database is required in CI");
+        return;
+      }
+
+      const res = await request(app.getHttpServer())
+        .post("/api/v1/platform/schools")
+        .set("Authorization", `Bearer ${platformAdminToken}`)
+        .set("X-Forwarded-For", "198.51.100.210")
+        .send({
+          name: "Growth Plan Academy",
+          slug: `growth-acad-${Date.now().toString().slice(-5)}`,
+          planSlug: "growth",
+        })
+        .expect(201);
+
+      provisionedSchoolId = res.body.id;
+      const schoolRow = await prisma.school.findUnique({
+        where: { id: provisionedSchoolId },
+        include: { subscriptionPlan: true },
+      });
+      expect(schoolRow?.subscriptionPlan?.slug).toBe("growth");
+
+      const features = await prisma.schoolFeature.findMany({
+        where: { schoolId: provisionedSchoolId },
+      });
+      const enabledKeys = features
+        .filter((f) => f.isEnabled)
+        .map((f) => f.featureKey)
+        .sort();
+      expect(enabledKeys).toEqual(["online_payments", "transport_gps"]);
+    });
+  });
+
+  describe("Platform Feature Toggle & Tenant Read Routes", () => {
+    it("PUT /api/v1/platform/schools/:id/features/:featureKey: rejects unknown feature key (400) and arbitrary JSON config keys (400)", async () => {
+      if (!dbAvailable) {
+        if (process.env.CI) throw new Error("Database is required in CI");
+        return;
+      }
+
+      await request(app.getHttpServer())
+        .put(`/api/v1/platform/schools/${schoolAId}/features/non_existent_feature`)
+        .set("Authorization", `Bearer ${platformAdminToken}`)
+        .send({ isEnabled: true })
+        .expect(400);
+
+      await request(app.getHttpServer())
+        .put(`/api/v1/platform/schools/${schoolAId}/features/biometric_attendance`)
+        .set("Authorization", `Bearer ${platformAdminToken}`)
+        .send({ isEnabled: true, config: { arbitraryKey: "not-allowed" } })
+        .expect(400);
+    });
+
+    it("PUT /api/v1/platform/schools/:id/features/:featureKey: denies tenant principal (403)", async () => {
+      if (!dbAvailable) {
+        if (process.env.CI) throw new Error("Database is required in CI");
+        return;
+      }
+
+      await request(app.getHttpServer())
+        .put(`/api/v1/platform/schools/${schoolAId}/features/biometric_attendance`)
+        .set("Authorization", `Bearer ${principalAToken}`)
+        .send({ isEnabled: true })
+        .expect(403);
+    });
+
+    it("PUT /api/v1/platform/schools/:id/features/:featureKey: rolls back DB transaction if Redis cache eviction fails (13a semantics)", async () => {
+      if (!dbAvailable) {
+        if (process.env.CI) throw new Error("Database is required in CI");
+        return;
+      }
+
+      const evictSpy = jest
+        .spyOn(featureCacheService, "evictSchoolFeatures")
+        .mockRejectedValueOnce(new Error("Simulated Redis eviction failure"));
+
+      try {
+        await request(app.getHttpServer())
+          .put(`/api/v1/platform/schools/${schoolAId}/features/biometric_attendance`)
+          .set("Authorization", `Bearer ${platformAdminToken}`)
+          .send({ isEnabled: true, config: { provider: "hikvision" } })
+          .expect(500);
+
+        const row = await prisma.schoolFeature.findFirst({
+          where: { schoolId: schoolAId, featureKey: "biometric_attendance" },
+        });
+        expect(row).toBeNull();
+      } finally {
+        evictSpy.mockRestore();
+      }
+    });
+
+    it("GET /api/v1/identity/features & FeatureFlagsGuard: default disabled (403 FEATURE_DISABLED), then enabled (200), @Public bypasses, platform audit stores IDs & field names only", async () => {
+      if (!dbAvailable) {
+        if (process.env.CI) throw new Error("Database is required in CI");
+        return;
+      }
+
+      // 1. Default disabled when no row exists
+      const beforeRes = await request(app.getHttpServer())
+        .get("/api/v1/identity/features")
+        .set("Authorization", `Bearer ${principalAToken}`)
+        .expect(200);
+      expect(beforeRes.body).toHaveLength(5);
+      expect(
+        beforeRes.body.find((f: any) => f.featureKey === "biometric_attendance")?.isEnabled,
+      ).toBe(false);
+
+      // 2. FeatureFlagsGuard blocks with 403 FEATURE_DISABLED
+      const blockedRes = await request(app.getHttpServer())
+        .get("/api/v1/test-feature-probe/biometric")
+        .set("Authorization", `Bearer ${principalAToken}`)
+        .expect(403);
+      expect(blockedRes.body.detail ?? blockedRes.body.message).toMatch(/FEATURE_DISABLED/);
+
+      // 3. @Public route never blocked by FeatureFlagsGuard
+      await request(app.getHttpServer()).get("/api/v1/test-feature-probe/public-probe").expect(200);
+
+      // 4. Platform toggles biometric_attendance ON with valid config
+      await request(app.getHttpServer())
+        .put(`/api/v1/platform/schools/${schoolAId}/features/biometric_attendance`)
+        .set("Authorization", `Bearer ${platformAdminToken}`)
+        .set("X-Forwarded-For", "198.51.100.211")
+        .send({ isEnabled: true, config: { provider: "hikvision-secret-vendor", threshold: 5 } })
+        .expect(200);
+
+      // 5. FeatureFlagsGuard now allows 200
+      await request(app.getHttpServer())
+        .get("/api/v1/test-feature-probe/biometric")
+        .set("Authorization", `Bearer ${principalAToken}`)
+        .expect(200);
+
+      // 6. Platform audit log contains IDs and field names only (no raw config values)
+      const platAudit = await prisma.platformAuditLog.findFirst({
+        where: { resourceId: schoolAId, action: "PLATFORM_SCHOOL_FEATURE_TOGGLE" },
+        orderBy: { createdAt: "desc" },
+      });
+      expect(platAudit).not.toBeNull();
+      const payloadStr = JSON.stringify(platAudit?.payload);
+      expect(payloadStr).not.toContain("hikvision-secret-vendor");
+      expect((platAudit?.payload as any)?.fields).toEqual(["isEnabled", "config"]);
+    });
+  });
+
+  describe("AuditInterceptor & Real Secret Exclusion E2E", () => {
+    it("AuditInterceptor: logs sanitized allow-listed fields with requestId, clientIpHash, userAgent, masks PII as '[CHANGED]', and strips metadata from HTTP response", async () => {
+      if (!dbAvailable) {
+        if (process.env.CI) throw new Error("Database is required in CI");
+        return;
+      }
+
+      const res = await request(app.getHttpServer())
+        .post("/api/v1/test-feature-probe/audited-sample")
+        .set("Authorization", `Bearer ${principalAToken}`)
+        .set("X-Request-Id", "trace-e2e-999")
+        .set("User-Agent", "E2EProbe/2.0")
+        .set("X-Forwarded-For", "198.51.100.212")
+        .send({})
+        .expect(200);
+
+      expect(res.body).toEqual({ updated: true });
+      expect(res.body._auditContext).toBeUndefined();
+
+      const auditRow = await prisma.auditLog.findFirst({
+        where: { schoolId: schoolAId, action: "TEST_PROFILE_UPDATE" },
+        orderBy: { createdAt: "desc" },
+      });
+      expect(auditRow).not.toBeNull();
+      const payload = auditRow?.payload as any;
+      expect(payload.requestId).toBe("trace-e2e-999");
+      expect(payload.userAgent).toBe("E2EProbe/2.0");
+      expect(payload.clientIpHash).toMatch(/^[0-9a-f]{64}$/);
+      expect(payload.before).toEqual({ email: "[CHANGED]", firstName: "[CHANGED]" });
+      expect(payload.after).toEqual({ email: "[CHANGED]", firstName: "[CHANGED]" });
+      expect(JSON.stringify(payload)).not.toContain("top-secret-1");
+      expect(JSON.stringify(payload)).not.toContain("old@school.edu");
+    });
+
+    it("AuditInterceptor: retries and returns 500 if audit write fails after commit", async () => {
+      if (!dbAvailable) {
+        if (process.env.CI) throw new Error("Database is required in CI");
+        return;
+      }
+
+      const withTenantSpy = jest
+        .spyOn(prisma, "withTenant")
+        .mockRejectedValue(new Error("Simulated post-commit audit failure"));
+
+      try {
+        await request(app.getHttpServer())
+          .post("/api/v1/test-feature-probe/audited-sample")
+          .set("Authorization", `Bearer ${principalAToken}`)
+          .send({})
+          .expect(500);
+        expect(withTenantSpy).toHaveBeenCalledTimes(3);
+      } finally {
+        withTenantSpy.mockRestore();
+      }
+    });
+
+    it("Captured real secrets (password, invite token, TOTP code, recovery code) never appear in audit_logs or platform_audit_logs", async () => {
+      if (!dbAvailable) {
+        if (process.env.CI) throw new Error("Database is required in CI");
+        return;
+      }
+
+      // 1. Send real password + TOTP code + recovery code through audited auth routes
+      const loginRes = await request(app.getHttpServer())
+        .post("/api/v1/auth/login")
+        .set("X-Forwarded-For", "198.51.100.213")
+        .send({
+          schoolSlug,
+          email: "principal-13b2b@alpha.test",
+          password: realPassword,
+        })
+        .expect(200);
+      const tempToken = loginRes.body.temporaryToken;
+      expect(tempToken).toBeDefined();
+
+      const liveTotpCode = totpService.generateCode(principalSecret);
+      await request(app.getHttpServer())
+        .post("/api/v1/auth/2fa/verify")
+        .set("X-Forwarded-For", "198.51.100.214")
+        .send({ temporaryToken: tempToken, code: liveTotpCode })
+        .expect(200);
+
+      // Trigger a recovery code attempt too
+      const loginRes2 = await request(app.getHttpServer())
+        .post("/api/v1/auth/login")
+        .set("X-Forwarded-For", "198.51.100.215")
+        .send({
+          schoolSlug,
+          email: "principal-13b2b@alpha.test",
+          password: realPassword,
+        })
+        .expect(200);
+      const capturedRecoveryCode = principalRecoveryCodes[0]!;
+      await request(app.getHttpServer())
+        .post("/api/v1/auth/2fa/recovery")
+        .set("X-Forwarded-For", "198.51.100.216")
+        .send({ temporaryToken: loginRes2.body.temporaryToken, recoveryCode: capturedRecoveryCode })
+        .expect(200);
+
+      // 2. Dispatch a real invite token and redeem it
+      const teacherRoleA = await prisma.role.findFirst({
+        where: { schoolId: schoolAId, slug: "teacher" },
+      });
+      await request(app.getHttpServer())
+        .post("/api/v1/identity/invites")
+        .set("Authorization", `Bearer ${principalAToken}`)
+        .set("X-Forwarded-For", "198.51.100.217")
+        .send({
+          email: "captured-secret-staff@alpha.test",
+          roleId: teacherRoleA!.id,
+          firstName: "Secret",
+          lastName: "Tester",
+        })
+        .expect(201);
+      expect(capturedInviteToken).toBeTruthy();
+
+      await request(app.getHttpServer())
+        .post("/api/v1/auth/invites/join")
+        .set("X-Forwarded-For", "198.51.100.218")
+        .send({
+          token: capturedInviteToken,
+          password: realPassword,
+        })
+        .expect(200);
+
+      // 3. Assert NONE of the real captured secrets exist in audit_logs or platform_audit_logs
+      const tenantAudits = await prisma.auditLog.findMany({ where: { schoolId: schoolAId } });
+      const platformAudits = await prisma.platformAuditLog.findMany();
+      const serialized = JSON.stringify({ tenantAudits, platformAudits });
+
+      expect(serialized).not.toContain(realPassword);
+      expect(serialized).not.toContain(capturedInviteToken);
+      expect(serialized).not.toContain(liveTotpCode);
+      expect(serialized).not.toContain(capturedRecoveryCode);
+      expect(serialized).not.toContain(principalSecret);
+    });
+  });
+});

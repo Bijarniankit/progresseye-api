@@ -1,8 +1,10 @@
 import { Module } from "@nestjs/common";
-import { APP_FILTER, APP_GUARD } from "@nestjs/core";
+import { APP_FILTER, APP_GUARD, APP_INTERCEPTOR } from "@nestjs/core";
 import { ThrottlerGuard, ThrottlerModule } from "@nestjs/throttler";
 import { LoggerModule } from "nestjs-pino";
+import { AuditModule } from "./common/audit/audit.module";
 import { ProblemExceptionFilter } from "./common/filters/problem-exception.filter";
+import { AuditInterceptor } from "./common/interceptors/audit.interceptor";
 import { TenantContextModule } from "./common/request-context/tenant-context.module";
 import { ConfigModule } from "./config/config.module";
 import { AppConfigService } from "./config/config.service";
@@ -89,6 +91,7 @@ import { PublicModule } from "./modules/public/public.module";
     }),
     PrismaModule,
     RedisModule,
+    AuditModule,
     HealthModule,
     DiagnosticModule,
     PublicModule,
@@ -104,6 +107,10 @@ import { PublicModule } from "./modules/public/public.module";
     {
       provide: APP_GUARD,
       useClass: ThrottlerGuard,
+    },
+    {
+      provide: APP_INTERCEPTOR,
+      useClass: AuditInterceptor,
     },
   ],
 })

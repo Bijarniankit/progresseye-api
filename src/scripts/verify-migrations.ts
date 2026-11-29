@@ -74,6 +74,7 @@ async function main() {
     "20261109000000_account_lifecycle_and_reset_tokens",
     "20261110000000_two_factor_auth_and_recovery_codes",
     "20261111000000_platform_provisioning_and_system_tenant",
+    "20261113000000_phase13b2_matrix_and_school_invites",
   ];
 
   const migrationsDir = path.resolve(__dirname, "../../prisma/migrations");
@@ -302,6 +303,22 @@ async function main() {
   }
   console.log(
     "Verified both seeded schools migrated cleanly as progresseye_owner (parent updated, 5 trimmed roles stripped of people.student.read).",
+  );
+
+  const plansCount: Array<{ count: bigint }> = await upgradePrisma.$queryRaw`
+    SELECT COUNT(*)::bigint AS count FROM subscription_plans;
+  `;
+  if (Number(plansCount[0]?.count ?? 0) < 3) {
+    throw new Error("Phase 13b-2b subscription_plans catalog was not seeded!");
+  }
+  const schoolFeaturesTable: any[] = await upgradePrisma.$queryRaw`
+    SELECT tablename FROM pg_tables WHERE schemaname = 'public' AND tablename = 'school_features';
+  `;
+  if (schoolFeaturesTable.length !== 1) {
+    throw new Error("Phase 13b-2b school_features table not found!");
+  }
+  console.log(
+    "Verified Phase 13b-2b subscription_plans catalog and school_features table deployed cleanly as progresseye_owner.",
   );
 
   await upgradePrisma.$disconnect();
