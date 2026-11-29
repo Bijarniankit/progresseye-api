@@ -25,11 +25,11 @@ import { AuthEmailNotificationService } from "../../src/modules/identity/infra/a
 import { FeatureCacheService } from "../../src/modules/platform/domain/feature-cache.service";
 
 @Controller("test-feature-probe")
-@UseGuards(JwtAuthGuard, PoliciesGuard, FeatureFlagsGuard)
 class TestFeatureProbeController {
   constructor(private readonly auditContext: AuditContextService) {}
 
   @Get("biometric")
+  @UseGuards(JwtAuthGuard, PoliciesGuard, FeatureFlagsGuard)
   @Authenticated("Test feature probe")
   @RequireFeature("biometric_attendance")
   getBiometric() {
@@ -37,6 +37,7 @@ class TestFeatureProbeController {
   }
 
   @Get("public-probe")
+  @UseGuards(PoliciesGuard, FeatureFlagsGuard)
   @Public("Test public bypass on FeatureFlagsGuard")
   @RequireFeature("biometric_attendance")
   getPublicProbe() {
@@ -44,6 +45,7 @@ class TestFeatureProbeController {
   }
 
   @Post("audited-sample")
+  @UseGuards(JwtAuthGuard, PoliciesGuard, FeatureFlagsGuard)
   @Authenticated("Test non-critical AuditInterceptor route")
   @HttpCode(HttpStatus.OK)
   postAuditedSample() {
