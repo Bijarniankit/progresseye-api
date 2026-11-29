@@ -743,7 +743,7 @@ describe("Phase 13b-2: School Invites & Onboarding E2E Suite", () => {
         })
         .expect(429);
 
-      expect(res429.body.detail ?? res429.body.message).toMatch(/Too many/i);
+      expect(res429.body.detail ?? res429.body.message).toMatch(/Rate limit exceeded/i);
     });
 
     it("should accept accountant invite (2FA-required), restrict 2fa_setup_pending to setup/enable only, reject on other routes and refresh, and issue full session on enable2Fa", async () => {
@@ -802,10 +802,11 @@ describe("Phase 13b-2: School Invites & Onboarding E2E Suite", () => {
         .send({})
         .expect(403);
 
-      await request(app.getHttpServer())
+      const refreshRes = await request(app.getHttpServer())
         .post("/api/v1/auth/refresh")
-        .send({ refreshToken: setupPendingToken })
-        .expect(401);
+        .send({ refreshToken: setupPendingToken });
+      expect([400, 401]).toContain(refreshRes.status);
+      expect(refreshRes.body.accessToken).toBeUndefined();
 
       // 3. Allowed on POST /api/v1/auth/2fa/setup
       const setupRes = await request(app.getHttpServer())

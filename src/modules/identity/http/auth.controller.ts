@@ -18,6 +18,7 @@ import { ApiBearerAuth, ApiOperation, ApiResponse, ApiTags } from "@nestjs/swagg
 import type { FastifyReply, FastifyRequest } from "fastify";
 import { Authenticated } from "../../../common/decorators/authenticated.decorator";
 import { Public } from "../../../common/decorators/public.decorator";
+import { PoliciesGuard } from "../../../common/guards/policies.guard";
 import { ZodValidationPipe } from "../../../common/pipes/zod-validation.pipe";
 import { AppConfigService } from "../../../config/config.service";
 import { AuthService } from "../application/auth.service";
@@ -204,7 +205,7 @@ export class AuthController {
 
   @Post("logout-all")
   @Authenticated("Authenticated user session termination across all devices")
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(JwtAuthGuard, PoliciesGuard)
   @UseInterceptors(TenantContextInterceptor)
   @ApiBearerAuth()
   @HttpCode(HttpStatus.OK)
@@ -228,7 +229,7 @@ export class AuthController {
 
   @Get("sessions")
   @Authenticated("Authenticated user session inspection")
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(JwtAuthGuard, PoliciesGuard)
   @UseInterceptors(TenantContextInterceptor)
   @ApiBearerAuth()
   @ApiOperation({ summary: "List active sessions for current user" })
@@ -240,7 +241,7 @@ export class AuthController {
 
   @Delete("sessions/:id")
   @Authenticated("Authenticated user single session revocation")
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(JwtAuthGuard, PoliciesGuard)
   @UseInterceptors(TenantContextInterceptor)
   @ApiBearerAuth()
   @ApiOperation({ summary: "Revoke a specific active session" })
@@ -257,7 +258,7 @@ export class AuthController {
 
   @Post("change-password")
   @Authenticated("Authenticated user password change and session invalidation")
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(JwtAuthGuard, PoliciesGuard)
   @UseInterceptors(TenantContextInterceptor)
   @HttpCode(HttpStatus.OK)
   @ApiBearerAuth()
@@ -279,7 +280,7 @@ export class AuthController {
 
   @Get("me")
   @Authenticated("Authenticated user self profile retrieval")
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(JwtAuthGuard, PoliciesGuard)
   @UseInterceptors(TenantContextInterceptor)
   @ApiBearerAuth()
   @ApiOperation({ summary: "Get profile of currently authenticated user" })
@@ -436,7 +437,7 @@ export class AuthController {
   @Post("2fa/setup")
   @Authenticated("Authenticated user two-factor setup initialization")
   @HttpCode(HttpStatus.OK)
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(JwtAuthGuard, PoliciesGuard)
   @ApiBearerAuth()
   @ApiOperation({ summary: "Initialize TOTP two-factor setup and obtain secret URI" })
   @ApiResponse({ status: 200, type: TwoFactorSetupResponseDto })
@@ -448,7 +449,7 @@ export class AuthController {
   @Post("2fa/enable")
   @Authenticated("Authenticated user two-factor enablement with first verified code")
   @HttpCode(HttpStatus.OK)
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(JwtAuthGuard, PoliciesGuard)
   @ApiBearerAuth()
   @ApiOperation({ summary: "Verify first code to activate 2FA and receive recovery codes" })
   @ApiResponse({ status: 200, type: TwoFactorEnableResponseDto })
@@ -582,7 +583,7 @@ export class AuthController {
   @Post("2fa/disable")
   @Authenticated("Authenticated user two-factor disablement")
   @HttpCode(HttpStatus.OK)
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(JwtAuthGuard, PoliciesGuard)
   @ApiBearerAuth()
   @ApiOperation({ summary: "Disable two-factor authentication" })
   @ApiResponse({ status: 200, type: GenericMessageResponseDto })
@@ -596,7 +597,7 @@ export class AuthController {
   @Post("2fa/recovery/regenerate")
   @Authenticated("Authenticated user recovery codes regeneration")
   @HttpCode(HttpStatus.OK)
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(JwtAuthGuard, PoliciesGuard)
   @ApiBearerAuth()
   @ApiOperation({ summary: "Regenerate single-use recovery codes and revoke older codes" })
   @ApiResponse({ status: 200, type: TwoFactorEnableResponseDto })

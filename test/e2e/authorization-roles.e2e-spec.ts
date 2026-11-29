@@ -1739,7 +1739,7 @@ describe("Phase 13a: Authorization & Role Designer E2E Suite", () => {
         .send({
           name: "Sensitive Assistant",
           slug: `sensitive-assistant-${Date.now().toString().slice(-4)}`,
-          permissions: ["identity.role.create", "identity.role.read"],
+          permissionCodes: ["identity.role.create", "identity.role.read"],
         })
         .expect(201);
       expect(sensitiveRes.body.requires2Fa).toBe(true);
@@ -1761,7 +1761,7 @@ describe("Phase 13a: Authorization & Role Designer E2E Suite", () => {
         .send({
           name: "Basic Viewer",
           slug: `basic-viewer-${Date.now().toString().slice(-4)}`,
-          permissions: ["academic.class.read"],
+          permissionCodes: ["academic.class.read"],
         })
         .expect(201);
       expect(nonSensitiveRes.body.requires2Fa).toBe(false);
