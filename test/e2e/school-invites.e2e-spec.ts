@@ -898,14 +898,17 @@ describe("Phase 13b-2: School Invites & Onboarding E2E Suite", () => {
       const originalWithTenant = prisma.withTenant.bind(prisma);
       const withTenantSpy = jest
         .spyOn(prisma, "withTenant")
-        .mockImplementationOnce(async (sId: string, fn: (tx: any) => Promise<any>) =>
+        .mockImplementation(async (sId: string, fn: (tx: any) => Promise<any>) =>
           originalWithTenant(sId, async (tx) => {
             const proxiedTx = new Proxy(tx, {
               get(target, prop) {
                 if (prop === "auditLog") {
                   return {
-                    create: () => {
-                      throw new Error("Simulated audit_logs write failure");
+                    create: (args: any) => {
+                      if (args?.data?.action === "TENANCY.INVITE_CREATE") {
+                        throw new Error("Simulated audit_logs write failure");
+                      }
+                      return target.auditLog.create(args);
                     },
                   };
                 }

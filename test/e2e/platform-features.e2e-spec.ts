@@ -20,6 +20,7 @@ import { RoleService } from "../../src/modules/identity/application/role.service
 import { TokenService } from "../../src/modules/identity/domain/token.service";
 import { TotpService } from "../../src/modules/identity/domain/totp.service";
 import { JwtAuthGuard } from "../../src/modules/identity/http/guards/jwt-auth.guard";
+import { IdentityModule } from "../../src/modules/identity/identity.module";
 import { AuthEmailNotificationService } from "../../src/modules/identity/infra/auth-email-notification.service";
 import { FeatureCacheService } from "../../src/modules/platform/domain/feature-cache.service";
 
@@ -86,7 +87,7 @@ describe("Phase 13b-2b: Feature Flags, Subscription Plans & AuditInterceptor E2E
 
   beforeAll(async () => {
     const moduleFixture: TestingModule = await Test.createTestingModule({
-      imports: [AppModule],
+      imports: [AppModule, IdentityModule],
       controllers: [TestFeatureProbeController],
     }).compile();
 
@@ -449,9 +450,31 @@ describe("Phase 13b-2b: Feature Flags, Subscription Plans & AuditInterceptor E2E
         return;
       }
 
+      let auditAttempts = 0;
+      const originalWithTenant = prisma.withTenant.bind(prisma);
       const withTenantSpy = jest
         .spyOn(prisma, "withTenant")
-        .mockRejectedValue(new Error("Simulated post-commit audit failure"));
+        .mockImplementation(async (sId: string, fn: (tx: any) => Promise<any>) =>
+          originalWithTenant(sId, async (tx) => {
+            const proxiedTx = new Proxy(tx, {
+              get(target, prop) {
+                if (prop === "auditLog") {
+                  return {
+                    create: (args: any) => {
+                      if (args?.data?.action === "TEST_PROFILE_UPDATE") {
+                        auditAttempts++;
+                        throw new Error("Simulated post-commit audit failure");
+                      }
+                      return target.auditLog.create(args);
+                    },
+                  };
+                }
+                return Reflect.get(target, prop);
+              },
+            });
+            return fn(proxiedTx);
+          }),
+        );
 
       try {
         await request(app.getHttpServer())
@@ -459,7 +482,7 @@ describe("Phase 13b-2b: Feature Flags, Subscription Plans & AuditInterceptor E2E
           .set("Authorization", `Bearer ${principalAToken}`)
           .send({})
           .expect(500);
-        expect(withTenantSpy).toHaveBeenCalledTimes(3);
+        expect(auditAttempts).toBe(3);
       } finally {
         withTenantSpy.mockRestore();
       }
