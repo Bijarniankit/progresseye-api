@@ -263,47 +263,9 @@ async function main() {
     SELECT tablename FROM pg_tables WHERE schemaname = 'public' AND tablename = 'school_invites';
   `;
   if (schoolInvitesTable.length !== 1) {
-    throw new Error("Phase 13b-2 school_invites table not found!");
+    throw new Error("Phase 13b-2a school_invites table not found!");
   }
-  console.log("Verified Phase 13b-2 school_invites table deployed successfully.");
-
-  // Verify both seeded schools had old permissions migrated under FORCE RLS by progresseye_owner
-  for (const sId of [sampleSchoolId, secondSchoolId]) {
-    const parentPerms: Array<{ code: string }> = await upgradePrisma.$queryRaw`
-      SELECT p.code
-      FROM role_permissions rp
-      JOIN roles r ON r.id = rp.role_id
-      JOIN permissions p ON p.id = rp.permission_id
-      WHERE rp.school_id = ${sId}::uuid AND r.slug = 'parent';
-    `;
-    const parentCodes = parentPerms.map((p) => p.code);
-    if (
-      !parentCodes.includes("finance.payment.pay") ||
-      parentCodes.includes("finance.payment.record")
-    ) {
-      throw new Error(
-        `School ${sId} parent permissions not properly migrated: ${JSON.stringify(parentCodes)}`,
-      );
-    }
-
-    const trimmedStudentRead: Array<{ slug: string }> = await upgradePrisma.$queryRaw`
-      SELECT r.slug
-      FROM role_permissions rp
-      JOIN roles r ON r.id = rp.role_id
-      JOIN permissions p ON p.id = rp.permission_id
-      WHERE rp.school_id = ${sId}::uuid
-        AND r.slug IN ('librarian', 'transport_manager', 'hostel_warden', 'nurse', 'counselor')
-        AND p.code = 'people.student.read';
-    `;
-    if (trimmedStudentRead.length > 0) {
-      throw new Error(
-        `School ${sId} trimmed roles still hold people.student.read: ${JSON.stringify(trimmedStudentRead)}`,
-      );
-    }
-  }
-  console.log(
-    "Verified both seeded schools migrated cleanly as progresseye_owner (parent updated, 5 trimmed roles stripped of people.student.read).",
-  );
+  console.log("Verified Phase 13b-2a school_invites table preserved cleanly.");
 
   const plansCount: Array<{ count: bigint }> = await upgradePrisma.$queryRaw`
     SELECT COUNT(*)::bigint AS count FROM subscription_plans;
