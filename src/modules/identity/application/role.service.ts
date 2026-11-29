@@ -981,20 +981,23 @@ export class RoleService {
         },
       });
 
-      // 7. Audit log in tenant audit_logs with personal fields as "[CHANGED]"
-      await this.sessionRepository.recordAuditLog({
-        schoolId,
-        actorId: actorUserId,
-        action: "TENANCY.INVITE_CREATE",
-        entityId: invite.id,
-        metadata: {
-          roleId: role.id,
-          roleSlug: role.slug,
-          email: "[CHANGED]",
-          firstName: "[CHANGED]",
-          lastName: "[CHANGED]",
-          fields: ["email", "firstName", "lastName"],
-          ipHmac: hmacHash(meta.ip || "127.0.0.1", this.hmacSecret),
+      // 7. Audit log in tenant audit_logs inside the same transaction with personal fields as "[CHANGED]"
+      await tx.auditLog.create({
+        data: {
+          schoolId,
+          userId: actorUserId,
+          action: "TENANCY.INVITE_CREATE",
+          resource: "SCHOOL_INVITE",
+          resourceId: invite.id,
+          payload: {
+            roleId: role.id,
+            roleSlug: role.slug,
+            email: "[CHANGED]",
+            firstName: "[CHANGED]",
+            lastName: "[CHANGED]",
+            fields: ["email", "firstName", "lastName"],
+            ipHmac: hmacHash(meta.ip || "127.0.0.1", this.hmacSecret),
+          },
         },
       });
 

@@ -390,11 +390,12 @@ describe("Phase 13b-2: School Invites & Onboarding E2E Suite", () => {
       expect(invite?.usedAt).toBeNull();
       expect(invite?.expiresAt.getTime()).toBeGreaterThan(Date.now() + 6 * 24 * 3600 * 1000);
 
-      // Verify audit log has personal fields sanitized to "[CHANGED]"
+      // Verify audit log has real actorUserId and personal fields sanitized to "[CHANGED]"
       const auditLog = await prisma.platformAuditLog.findFirst({
         where: { resourceId: invite!.id, action: "PLATFORM_SCHOOL_INVITE_CREATE" },
       });
       expect(auditLog).not.toBeNull();
+      expect(auditLog?.actorUserId).toBe(platformAdminUserId);
       const payload = auditLog?.payload as any;
       expect(payload?.email).toBe("[CHANGED]");
       expect(payload?.firstName).toBe("[CHANGED]");

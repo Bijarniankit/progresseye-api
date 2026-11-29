@@ -621,16 +621,19 @@ describe("RoleService", () => {
         "Greenwood Academy",
         "Teacher",
       );
-      expect(mockSessionRepo.recordAuditLog).toHaveBeenCalledWith(
-        expect.objectContaining({
+      expect(mockPrisma.auditLog.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          schoolId,
+          userId: actorUserId,
           action: "TENANCY.INVITE_CREATE",
-          metadata: expect.objectContaining({
+          resourceId: "invite-456",
+          payload: expect.objectContaining({
             email: "[CHANGED]",
             firstName: "[CHANGED]",
             lastName: "[CHANGED]",
           }),
         }),
-      );
+      });
     });
   });
 });
