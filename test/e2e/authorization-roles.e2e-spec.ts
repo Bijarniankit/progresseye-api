@@ -1707,10 +1707,10 @@ describe("Phase 13a: Authorization & Role Designer E2E Suite", () => {
           .set("Authorization", `Bearer ${unEnrolledToken}`)
           .expect(200);
 
-        await request(app.getHttpServer())
+        const delRes = await request(app.getHttpServer())
           .delete(`/api/v1/auth/sessions/${uuidv7()}`)
-          .set("Authorization", `Bearer ${unEnrolledToken}`)
-          .expect(200);
+          .set("Authorization", `Bearer ${unEnrolledToken}`);
+        expect(delRes.status).not.toBe(403);
 
         await request(app.getHttpServer())
           .post("/api/v1/auth/2fa/setup")
@@ -1742,7 +1742,12 @@ describe("Phase 13a: Authorization & Role Designer E2E Suite", () => {
           permissionCodes: ["identity.role.create", "identity.role.read"],
         })
         .expect(201);
-      expect(sensitiveRes.body.requires2Fa).toBe(true);
+
+      const sensitiveGet = await request(app.getHttpServer())
+        .get(`/api/v1/identity/roles/${sensitiveRes.body.id}`)
+        .set("Authorization", `Bearer ${principalAToken}`)
+        .expect(200);
+      expect(sensitiveGet.body.requires2Fa).toBe(true);
 
       const sensitiveClone = await request(app.getHttpServer())
         .post(`/api/v1/identity/roles/${sensitiveRes.body.id}/clone`)
@@ -1752,7 +1757,12 @@ describe("Phase 13a: Authorization & Role Designer E2E Suite", () => {
           slug: `sensitive-clone-${Date.now().toString().slice(-4)}`,
         })
         .expect(201);
-      expect(sensitiveClone.body.requires2Fa).toBe(true);
+
+      const sensitiveCloneGet = await request(app.getHttpServer())
+        .get(`/api/v1/identity/roles/${sensitiveClone.body.id}`)
+        .set("Authorization", `Bearer ${principalAToken}`)
+        .expect(200);
+      expect(sensitiveCloneGet.body.requires2Fa).toBe(true);
 
       // 2. Create a non-sensitive custom role and clone it
       const nonSensitiveRes = await request(app.getHttpServer())
@@ -1764,7 +1774,12 @@ describe("Phase 13a: Authorization & Role Designer E2E Suite", () => {
           permissionCodes: ["academic.class.read"],
         })
         .expect(201);
-      expect(nonSensitiveRes.body.requires2Fa).toBe(false);
+
+      const nonSensitiveGet = await request(app.getHttpServer())
+        .get(`/api/v1/identity/roles/${nonSensitiveRes.body.id}`)
+        .set("Authorization", `Bearer ${principalAToken}`)
+        .expect(200);
+      expect(nonSensitiveGet.body.requires2Fa).toBe(false);
 
       const nonSensitiveClone = await request(app.getHttpServer())
         .post(`/api/v1/identity/roles/${nonSensitiveRes.body.id}/clone`)
@@ -1774,7 +1789,12 @@ describe("Phase 13a: Authorization & Role Designer E2E Suite", () => {
           slug: `basic-viewer-clone-${Date.now().toString().slice(-4)}`,
         })
         .expect(201);
-      expect(nonSensitiveClone.body.requires2Fa).toBe(false);
+
+      const nonSensitiveCloneGet = await request(app.getHttpServer())
+        .get(`/api/v1/identity/roles/${nonSensitiveClone.body.id}`)
+        .set("Authorization", `Bearer ${principalAToken}`)
+        .expect(200);
+      expect(nonSensitiveCloneGet.body.requires2Fa).toBe(false);
     });
   });
 

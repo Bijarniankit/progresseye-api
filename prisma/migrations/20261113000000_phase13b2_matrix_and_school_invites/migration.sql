@@ -58,7 +58,8 @@ ON CONFLICT ("code") DO NOTHING;
 -- 4. Role Permission Data Migration: update built-in roles across all schools under tenant context
 DO $$
 DECLARE
-    r RECORD;
+    v_school_ids UUID[];
+    v_school_id UUID;
     v_parent_role_id UUID;
     v_pay_perm_id UUID;
     v_record_perm_id UUID;
@@ -70,24 +71,26 @@ BEGIN
 
     PERFORM set_config('app.current_school_id', '', true);
 
-    FOR r IN (
-        SELECT s.id AS school_id
+    SELECT ARRAY(
+        SELECT s.id
         FROM schools s
         WHERE s.id <> '00000000-0000-0000-0000-000000000001'::uuid
-    ) LOOP
-        PERFORM set_config('app.current_school_id', r.school_id::text, true);
+    ) INTO v_school_ids;
+
+    FOREACH v_school_id IN ARRAY v_school_ids LOOP
+        PERFORM set_config('app.current_school_id', v_school_id::text, true);
 
         -- 4a. Update Parent role: remove finance.payment.record, add finance.payment.pay
-        SELECT id INTO v_parent_role_id FROM roles WHERE school_id = r.school_id AND slug = 'parent';
+        SELECT id INTO v_parent_role_id FROM roles WHERE school_id = v_school_id AND slug = 'parent';
         IF v_parent_role_id IS NOT NULL THEN
             IF v_record_perm_id IS NOT NULL THEN
                 DELETE FROM role_permissions
-                WHERE school_id = r.school_id AND role_id = v_parent_role_id AND permission_id = v_record_perm_id;
+                WHERE school_id = v_school_id AND role_id = v_parent_role_id AND permission_id = v_record_perm_id;
             END IF;
 
             IF v_pay_perm_id IS NOT NULL THEN
                 INSERT INTO role_permissions (id, school_id, role_id, permission_id, created_at)
-                VALUES (gen_random_uuid(), r.school_id, v_parent_role_id, v_pay_perm_id, CURRENT_TIMESTAMP(3))
+                VALUES (gen_random_uuid(), v_school_id, v_parent_role_id, v_pay_perm_id, CURRENT_TIMESTAMP(3))
                 ON CONFLICT ("school_id", "role_id", "permission_id") DO NOTHING;
             END IF;
         END IF;
@@ -95,11 +98,11 @@ BEGIN
         -- 4b. Trim people.student.read from librarian, transport_manager, hostel_warden, nurse, counselor
         IF v_student_read_perm_id IS NOT NULL THEN
             DELETE FROM role_permissions
-            WHERE school_id = r.school_id
+            WHERE school_id = v_school_id
               AND permission_id = v_student_read_perm_id
               AND role_id IN (
                   SELECT id FROM roles
-                  WHERE school_id = r.school_id
+                  WHERE school_id = v_school_id
                     AND slug IN ('librarian', 'transport_manager', 'hostel_warden', 'nurse', 'counselor')
               );
         END IF;
