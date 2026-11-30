@@ -26,6 +26,13 @@ describe("PlatformSchoolService", () => {
       school: {
         findUnique: jest.fn(),
         findFirst: jest.fn(),
+        update: jest.fn(),
+      },
+      subscriptionPlan: {
+        findFirst: jest.fn().mockResolvedValue(null),
+      },
+      schoolFeature: {
+        upsert: jest.fn(),
       },
       role: {
         findFirst: jest.fn(),
@@ -244,6 +251,35 @@ describe("PlatformSchoolService", () => {
             lastName: "[CHANGED]",
           }),
         }),
+      );
+    });
+  });
+
+  describe("provisionSchool plan/feature seeding failure", () => {
+    it("should fail and not emit PLATFORM_SCHOOL_PROVISION_COMPLETE if plan/feature seeding fails after school provisioning", async () => {
+      const actorUserId = "platform-admin-uuid";
+      mockPrisma.$queryRaw.mockResolvedValue([{ school_id: "new-school-id" }]);
+      mockPrisma.subscriptionPlan.findFirst.mockResolvedValue({
+        id: "plan-growth-id",
+        slug: "growth",
+        defaultFeatures: ["online_payments", "transport_gps"],
+      });
+      mockPrisma.schoolFeature.upsert.mockRejectedValueOnce(new Error("DB_SEED_FEATURE_FAILED"));
+
+      await expect(
+        service.provisionSchool(
+          { name: "Failure Test Academy", slug: "failure-test", planSlug: "growth" },
+          actorUserId,
+          { ip: "127.0.0.1" },
+        ),
+      ).rejects.toThrow("DB_SEED_FEATURE_FAILED");
+
+      expect(mockRoleService.seedBuiltInRolesForSchool).toHaveBeenCalledWith(
+        "new-school-id",
+        actorUserId,
+      );
+      expect(mockPlatformAudit.recordEvent).not.toHaveBeenCalledWith(
+        expect.objectContaining({ action: "PLATFORM_SCHOOL_PROVISION_COMPLETE" }),
       );
     });
   });

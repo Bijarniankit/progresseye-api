@@ -4,7 +4,9 @@ import {
   Injectable,
   Logger,
   NotFoundException,
+  Optional,
 } from "@nestjs/common";
+import { Prisma } from "@prisma/client";
 import {
   SYSTEM_TENANT_ID,
   TenantContextService,
@@ -15,6 +17,8 @@ import { PrismaService } from "../../../infra/prisma/prisma.service";
 import { RoleService } from "../../identity/application/role.service";
 import { TokenService } from "../../identity/domain/token.service";
 import { AuthEmailNotificationService } from "../../identity/infra/auth-email-notification.service";
+import { FeatureCacheService } from "../domain/feature-cache.service";
+import { isValidFeatureKey, type ToggleFeatureDto } from "../domain/feature-catalog";
 import type { CreatePrincipalInviteDto, CreateSchoolDto } from "../dto/platform-school.dto";
 import { PlatformAuditService } from "./platform-audit.service";
 
@@ -31,6 +35,7 @@ export class PlatformSchoolService {
     private readonly tenantContext: TenantContextService,
     private readonly tokenService: TokenService,
     private readonly authEmailNotificationService: AuthEmailNotificationService,
+    @Optional() private readonly featureCache?: FeatureCacheService,
   ) {
     this.hmacSecret = this.config.get("AUTH_LOG_HMAC_SECRET");
   }
@@ -102,6 +107,44 @@ export class PlatformSchoolService {
 
         // App-level role seeding via withPlatformTenant
         await this.roleService.seedBuiltInRolesForSchool(newSchoolId, actorUserId);
+
+        // Link subscription_plan_id and seed school_features from subscription_plans.default_features
+        const targetPlanSlug = dto.planSlug ?? "starter";
+        const plan = await this.prisma.subscriptionPlan?.findFirst({
+          where: { slug: targetPlanSlug, isActive: true },
+        });
+        if (dto.planSlug && !plan) {
+          throw new BadRequestException(`Unknown or inactive subscription plan "${dto.planSlug}".`);
+        }
+        if (plan) {
+          const defaultFeatures = Array.isArray(plan.defaultFeatures)
+            ? (plan.defaultFeatures as string[])
+            : [];
+          await this.prisma.withPlatformTenant(
+            newSchoolId,
+            async (tx) => {
+              await tx.school.update({
+                where: { id: newSchoolId },
+                data: { subscriptionPlanId: plan.id },
+              });
+              for (const featureKey of defaultFeatures) {
+                if (isValidFeatureKey(featureKey)) {
+                  await tx.schoolFeature.upsert({
+                    where: { schoolId_featureKey: { schoolId: newSchoolId, featureKey } },
+                    update: { isEnabled: true, updatedByUserId: actorUserId },
+                    create: {
+                      schoolId: newSchoolId,
+                      featureKey,
+                      isEnabled: true,
+                      updatedByUserId: actorUserId,
+                    },
+                  });
+                }
+              }
+            },
+            { operationName: "PLATFORM_SCHOOL_PLAN_SEED", clientIpHash: clientIpHmac },
+          );
+        }
 
         await this.platformAuditService.recordEvent({
           actorUserId,
@@ -285,6 +328,94 @@ export class PlatformSchoolService {
             };
           },
           { operationName: "CREATE_PRINCIPAL_INVITE" },
+        );
+      },
+    );
+  }
+
+  /**
+   * Toggles a feature flag for a school under platform scope and evicts Redis feature cache.
+   * Audited inside platform_audit_logs; Redis eviction failure rolls back the DB transaction.
+   */
+  async toggleFeature(
+    schoolId: string,
+    featureKey: string,
+    actorUserId: string,
+    dto: ToggleFeatureDto,
+    meta: { ip: string; userAgent?: string },
+  ) {
+    if (!isValidFeatureKey(featureKey)) {
+      throw new BadRequestException(`Unknown feature key "${featureKey}".`);
+    }
+
+    const clientIpHmac = hmacHash(meta.ip || "127.0.0.1", this.hmacSecret);
+
+    return this.tenantContext.run(
+      {
+        schoolId: SYSTEM_TENANT_ID,
+        userId: actorUserId,
+        isPlatform: true,
+        clientIpHash: clientIpHmac,
+      },
+      async () => {
+        return this.prisma.withPlatformTenant(
+          schoolId,
+          async (tx) => {
+            const school = await tx.school.findFirst({
+              where: { id: schoolId, deletedAt: null },
+            });
+            if (!school) {
+              throw new NotFoundException(`School with ID ${schoolId} not found.`);
+            }
+
+            const feature = await tx.schoolFeature.upsert({
+              where: { schoolId_featureKey: { schoolId, featureKey } },
+              update: {
+                isEnabled: dto.isEnabled,
+                ...(dto.config !== undefined
+                  ? { config: dto.config as Prisma.InputJsonValue }
+                  : {}),
+                updatedByUserId: actorUserId,
+              },
+              create: {
+                schoolId,
+                featureKey,
+                isEnabled: dto.isEnabled,
+                config: (dto.config ?? Prisma.JsonNull) as Prisma.InputJsonValue,
+                updatedByUserId: actorUserId,
+              },
+            });
+
+            // Platform audit payload contains IDs and field names only
+            await this.platformAuditService.recordEvent({
+              actorUserId,
+              action: "PLATFORM_SCHOOL_FEATURE_TOGGLE",
+              resource: "school_features",
+              resourceId: schoolId,
+              payload: {
+                schoolId,
+                featureKey,
+                fields: ["isEnabled", ...(dto.config !== undefined ? ["config"] : [])],
+              },
+              clientIp: meta.ip,
+              userAgent: meta.userAgent,
+            });
+
+            // 13a semantics: if Redis cache eviction fails, throw to roll back DB transaction
+            if (this.featureCache) {
+              await this.featureCache.evictSchoolFeatures(schoolId);
+            }
+
+            return {
+              id: feature.id,
+              schoolId: feature.schoolId,
+              featureKey: feature.featureKey,
+              isEnabled: feature.isEnabled,
+              config: feature.config,
+              updatedAt: feature.updatedAt,
+            };
+          },
+          { operationName: "PLATFORM_SCHOOL_FEATURE_TOGGLE", clientIpHash: clientIpHmac },
         );
       },
     );

@@ -9,6 +9,7 @@ exports[`Route Permission Coverage (Phase 13) should match committed routes snap
   "GET    /api/v1/diagnostic/hop-trace                  DiagnosticController.getHopTrace                    PUBLIC: Diagnostic hop trace for infrastructure telemetry; gated by DIAGNOSTICS_ENABLED and disabled in production",
   "GET    /api/v1/health/live                           HealthController.getLive                        PUBLIC: Liveness probe accessible to container orchestration without authentication",
   "GET    /api/v1/health/ready                          HealthController.getReady                       PUBLIC: Readiness probe accessible to load balancers and orchestrators without authentication",
+  "GET    /api/v1/identity/features                     RoleController.getSchoolFeatures              RBAC: tenancy.school.read",
   "GET    /api/v1/identity/permissions                  RoleController.listPermissions                RBAC: identity.role.read",
   "GET    /api/v1/identity/roles                        RoleController.getRoles                       RBAC: identity.role.read",
   "GET    /api/v1/identity/roles/:id                    RoleController.getRole                        RBAC: identity.role.read",
@@ -49,5 +50,6 @@ exports[`Route Permission Coverage (Phase 13) should match committed routes snap
   "POST   /api/v1/public/demo                           PublicController.submitDemo                     PUBLIC: Public institutional demo scheduling request",
   "POST   /api/v1/public/newsletter                     PublicController.submitNewsletter               PUBLIC: Public newsletter subscription endpoint",
   "PUT    /api/v1/identity/roles/:id                    RoleController.updateRole                     RBAC: identity.role.update",
+  "PUT    /api/v1/platform/schools/:id/features/:featureKey PlatformSchoolController.toggleFeature                  RBAC: platform.plan.manage",
 ]
 `;

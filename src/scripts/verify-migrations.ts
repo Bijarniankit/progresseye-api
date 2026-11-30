@@ -74,6 +74,7 @@ async function main() {
     "20261109000000_account_lifecycle_and_reset_tokens",
     "20261110000000_two_factor_auth_and_recovery_codes",
     "20261111000000_platform_provisioning_and_system_tenant",
+    "20261113000000_phase13b2_matrix_and_school_invites",
   ];
 
   const migrationsDir = path.resolve(__dirname, "../../prisma/migrations");
@@ -173,7 +174,7 @@ async function main() {
   }
 
   console.log(
-    "Real main schema (migrations 1-8) applied and 2 schools seeded with pre-13b-2 parent/trimmed-role permissions.",
+    "Real main schema (migrations 1-9) applied and 2 schools (main-school, second-school) seeded prior to 20261114000000.",
   );
 
   // Configure progresseye_owner credentials & ownership for deploying 20261113000000 as progresseye_owner
@@ -262,46 +263,58 @@ async function main() {
     SELECT tablename FROM pg_tables WHERE schemaname = 'public' AND tablename = 'school_invites';
   `;
   if (schoolInvitesTable.length !== 1) {
-    throw new Error("Phase 13b-2 school_invites table not found!");
+    throw new Error("Phase 13b-2a school_invites table not found!");
   }
-  console.log("Verified Phase 13b-2 school_invites table deployed successfully.");
+  console.log("Verified Phase 13b-2a school_invites table preserved cleanly.");
 
-  // Verify both seeded schools had old permissions migrated under FORCE RLS by progresseye_owner
-  for (const sId of [sampleSchoolId, secondSchoolId]) {
-    const parentPerms: Array<{ code: string }> = await upgradePrisma.$queryRaw`
-      SELECT p.code
-      FROM role_permissions rp
-      JOIN roles r ON r.id = rp.role_id
-      JOIN permissions p ON p.id = rp.permission_id
-      WHERE rp.school_id = ${sId}::uuid AND r.slug = 'parent';
-    `;
-    const parentCodes = parentPerms.map((p) => p.code);
-    if (
-      !parentCodes.includes("finance.payment.pay") ||
-      parentCodes.includes("finance.payment.record")
-    ) {
-      throw new Error(
-        `School ${sId} parent permissions not properly migrated: ${JSON.stringify(parentCodes)}`,
-      );
-    }
+  const seededPlans: Array<{ slug: string }> = await upgradePrisma.$queryRaw`
+    SELECT slug FROM subscription_plans ORDER BY slug ASC;
+  `;
+  const planSlugs = seededPlans.map((p) => p.slug);
+  if (
+    planSlugs.length !== 3 ||
+    !planSlugs.includes("starter") ||
+    !planSlugs.includes("growth") ||
+    !planSlugs.includes("enterprise")
+  ) {
+    throw new Error(
+      `Phase 13b-2b subscription_plans catalog mismatch: got [${planSlugs.join(", ")}]`,
+    );
+  }
 
-    const trimmedStudentRead: Array<{ slug: string }> = await upgradePrisma.$queryRaw`
-      SELECT r.slug
-      FROM role_permissions rp
-      JOIN roles r ON r.id = rp.role_id
-      JOIN permissions p ON p.id = rp.permission_id
-      WHERE rp.school_id = ${sId}::uuid
-        AND r.slug IN ('librarian', 'transport_manager', 'hostel_warden', 'nurse', 'counselor')
-        AND p.code = 'people.student.read';
+  const preExistingSchools: Array<{ slug: string; subscription_plan_id: string | null }> =
+    await upgradePrisma.$queryRaw`
+      SELECT slug, subscription_plan_id FROM schools WHERE slug IN ('main-school', 'second-school');
     `;
-    if (trimmedStudentRead.length > 0) {
-      throw new Error(
-        `School ${sId} trimmed roles still hold people.student.read: ${JSON.stringify(trimmedStudentRead)}`,
-      );
-    }
+  if (preExistingSchools.length !== 2) {
+    throw new Error(
+      "Expected 2 pre-existing seeded schools (main-school, second-school) after upgrade!",
+    );
+  }
+  if (preExistingSchools.some((s) => s.subscription_plan_id !== null)) {
+    throw new Error("Existing schools must have subscription_plan_id = NULL after upgrade!");
+  }
+
+  const schoolFeaturesTable: any[] = await upgradePrisma.$queryRaw`
+    SELECT tablename FROM pg_tables WHERE schemaname = 'public' AND tablename = 'school_features';
+  `;
+  if (schoolFeaturesTable.length !== 1) {
+    throw new Error("Phase 13b-2b school_features table not found!");
+  }
+
+  const existingSchoolFeatureRows: Array<{ count: bigint }> = await upgradePrisma.$queryRaw`
+    SELECT COUNT(*)::bigint AS count
+    FROM school_features sf
+    JOIN schools s ON s.id = sf.school_id
+    WHERE s.slug IN ('main-school', 'second-school');
+  `;
+  if (Number(existingSchoolFeatureRows[0]?.count ?? -1) !== 0) {
+    throw new Error(
+      "Existing schools must have 0 school_features rows (default disabled) after upgrade!",
+    );
   }
   console.log(
-    "Verified both seeded schools migrated cleanly as progresseye_owner (parent updated, 5 trimmed roles stripped of people.student.read).",
+    "Verified Phase 13b-2b: 3 subscription_plans seeded, existing schools have subscription_plan_id IS NULL and 0 school_features rows (default disabled) as progresseye_owner.",
   );
 
   await upgradePrisma.$disconnect();

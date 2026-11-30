@@ -1357,4 +1357,167 @@ describe("Phase 11: Tenancy & Row-Level Security (RLS) Isolation Suite", () => {
       expect(roPrivs.map((p) => p.privilege_type)).toEqual(["SELECT"]);
     });
   });
+
+  describe("Test 26: Phase 13b-2b school_features Full RLS & subscription_plans Read-Only Grant Battery", () => {
+    const featAId = uuidv7();
+    const featBId = uuidv7();
+
+    beforeAll(async () => {
+      await prisma.$executeRaw`
+        INSERT INTO school_features (id, school_id, feature_key, is_enabled)
+        VALUES
+          (${featAId}::uuid, ${schoolA}::uuid, 'biometric_attendance', true),
+          (${featBId}::uuid, ${schoolB}::uuid, 'online_payments', true)
+        ON CONFLICT (school_id, feature_key) DO NOTHING;
+      `;
+    });
+
+    it("subscription_plans: global catalog is strictly read-only (SELECT only) for progresseye_app and progresseye_ro", async () => {
+      const appPrivs: Array<{ privilege_type: string }> = await prisma.$queryRaw`
+        SELECT privilege_type
+        FROM information_schema.role_table_grants
+        WHERE table_name = 'subscription_plans' AND grantee = 'progresseye_app'
+        ORDER BY privilege_type;
+      `;
+      expect(appPrivs.map((p) => p.privilege_type)).toEqual(["SELECT"]);
+
+      const roPrivs: Array<{ privilege_type: string }> = await prisma.$queryRaw`
+        SELECT privilege_type
+        FROM information_schema.role_table_grants
+        WHERE table_name = 'subscription_plans' AND grantee = 'progresseye_ro'
+        ORDER BY privilege_type;
+      `;
+      expect(roPrivs.map((p) => p.privilege_type)).toEqual(["SELECT"]);
+
+      const appPrisma = new PrismaClient({ datasources: { db: { url: appDbUrl } } });
+      await appPrisma.$connect();
+      try {
+        const plans = await appPrisma.$queryRaw<Array<{ slug: string }>>`
+          SELECT slug FROM subscription_plans ORDER BY slug
+        `;
+        expect(plans.map((p) => p.slug)).toEqual(["enterprise", "growth", "starter"]);
+
+        await expect(
+          appPrisma.$executeRaw`
+            INSERT INTO subscription_plans (id, slug, name) VALUES (${uuidv7()}::uuid, 'hacked', 'Hacked')
+          `,
+        ).rejects.toThrow(/permission denied/i);
+      } finally {
+        await appPrisma.$disconnect();
+      }
+    });
+
+    it("school_features: cross-tenant read isolation under progresseye_app", async () => {
+      const appPrisma = new PrismaClient({ datasources: { db: { url: appDbUrl } } });
+      await appPrisma.$connect();
+      try {
+        const rowsA = await appPrisma.$transaction(async (tx) => {
+          await tx.$executeRaw`SELECT set_config('app.current_school_id', ${schoolA}, true)`;
+          return tx.$queryRaw<Array<{ id: string; feature_key: string }>>`
+            SELECT id, feature_key FROM school_features
+          `;
+        });
+        expect(rowsA).toHaveLength(1);
+        expect(rowsA[0]?.id).toBe(featAId);
+
+        const crossRows = await appPrisma.$transaction(async (tx) => {
+          await tx.$executeRaw`SELECT set_config('app.current_school_id', ${schoolB}, true)`;
+          return tx.$queryRaw<Array<{ id: string }>>`
+            SELECT id FROM school_features WHERE school_id = ${schoolA}::uuid
+          `;
+        });
+        expect(crossRows).toHaveLength(0);
+      } finally {
+        await appPrisma.$disconnect();
+      }
+    });
+
+    it("school_features: cross-tenant insert blocked by RLS WITH CHECK and cross-tenant update affects 0 rows", async () => {
+      const appPrisma = new PrismaClient({ datasources: { db: { url: appDbUrl } } });
+      await appPrisma.$connect();
+      try {
+        await expect(
+          appPrisma.$transaction(async (tx) => {
+            await tx.$executeRaw`SELECT set_config('app.current_school_id', ${schoolA}, true)`;
+            await tx.$executeRaw`
+              INSERT INTO school_features (id, school_id, feature_key, is_enabled)
+              VALUES (${uuidv7()}::uuid, ${schoolB}::uuid, 'transport_gps', true)
+            `;
+          }),
+        ).rejects.toThrow();
+
+        const updated = await appPrisma.$transaction(async (tx) => {
+          await tx.$executeRaw`SELECT set_config('app.current_school_id', ${schoolA}, true)`;
+          return tx.$executeRaw`
+            UPDATE school_features SET is_enabled = false WHERE id = ${featBId}::uuid
+          `;
+        });
+        expect(updated).toBe(0);
+      } finally {
+        await appPrisma.$disconnect();
+      }
+    });
+
+    it("school_features: progresseye_app cannot DELETE and missing/malformed context fails closed", async () => {
+      const appPrisma = new PrismaClient({ datasources: { db: { url: appDbUrl } } });
+      await appPrisma.$connect();
+      try {
+        await expect(
+          appPrisma.$transaction(async (tx) => {
+            await tx.$executeRaw`SELECT set_config('app.current_school_id', ${schoolA}, true)`;
+            await tx.$executeRaw`DELETE FROM school_features WHERE id = ${featAId}::uuid`;
+          }),
+        ).rejects.toThrow(/permission denied/i);
+
+        const unsetRows = await appPrisma.$queryRaw<Array<{ id: string }>>`
+          SELECT id FROM school_features
+        `;
+        expect(unsetRows).toHaveLength(0);
+      } finally {
+        await appPrisma.$disconnect();
+      }
+
+      await expect(tenantContext.run({ schoolId: "malformed-id" }, async () => {})).rejects.toThrow(
+        BadRequestException,
+      );
+    });
+
+    it("school_features: FORCE ROW LEVEL SECURITY for progresseye_owner, nil-UUID CHECK, and minimal grants", async () => {
+      const ownerPrisma = new PrismaClient({ datasources: { db: { url: ownerDbUrl } } });
+      await ownerPrisma.$connect();
+      try {
+        const rowsB = await ownerPrisma.$transaction(async (tx) => {
+          await tx.$executeRaw`SELECT set_config('app.current_school_id', ${schoolB}, true)`;
+          return tx.$queryRaw<Array<{ id: string }>>`SELECT id FROM school_features`;
+        });
+        expect(rowsB).toHaveLength(1);
+        expect(rowsB[0]?.id).toBe(featBId);
+      } finally {
+        await ownerPrisma.$disconnect();
+      }
+
+      await expect(
+        prisma.$executeRaw`
+          INSERT INTO school_features (id, school_id, feature_key, is_enabled)
+          VALUES (${uuidv7()}::uuid, '00000000-0000-0000-0000-000000000000'::uuid, 'biometric_attendance', true)
+        `,
+      ).rejects.toThrow(/chk_school_features_school_not_nil/);
+
+      const appPrivs: Array<{ privilege_type: string }> = await prisma.$queryRaw`
+        SELECT privilege_type
+        FROM information_schema.role_table_grants
+        WHERE table_name = 'school_features' AND grantee = 'progresseye_app'
+        ORDER BY privilege_type;
+      `;
+      expect(appPrivs.map((p) => p.privilege_type)).toEqual(["INSERT", "SELECT", "UPDATE"]);
+
+      const roPrivs: Array<{ privilege_type: string }> = await prisma.$queryRaw`
+        SELECT privilege_type
+        FROM information_schema.role_table_grants
+        WHERE table_name = 'school_features' AND grantee = 'progresseye_ro'
+        ORDER BY privilege_type;
+      `;
+      expect(roPrivs.map((p) => p.privilege_type)).toEqual(["SELECT"]);
+    });
+  });
 });

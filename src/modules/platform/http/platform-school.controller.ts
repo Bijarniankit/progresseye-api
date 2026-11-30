@@ -5,18 +5,21 @@ import {
   HttpStatus,
   Param,
   Post,
+  Put,
   Req,
   UseGuards,
   UseInterceptors,
 } from "@nestjs/common";
 import { ApiBearerAuth, ApiOperation, ApiResponse, ApiTags } from "@nestjs/swagger";
 import type { FastifyRequest } from "fastify";
+import { AuditHandledInTransaction } from "../../../common/decorators/audit.decorator";
 import { RequirePermission } from "../../../common/decorators/require-permission.decorator";
 import { PoliciesGuard } from "../../../common/guards/policies.guard";
 import { ZodValidationPipe } from "../../../common/pipes/zod-validation.pipe";
 import { JwtAuthGuard } from "../../identity/http/guards/jwt-auth.guard";
 import { TenantContextInterceptor } from "../../identity/http/interceptors/tenant-context.interceptor";
 import { PlatformSchoolService } from "../application/platform-school.service";
+import { type ToggleFeatureDto, toggleFeatureSchema } from "../domain/feature-catalog";
 import {
   type CreatePrincipalInviteDto,
   CreatePrincipalInviteSchema,
@@ -45,6 +48,9 @@ export class PlatformSchoolController {
   @Post()
   @HttpCode(HttpStatus.CREATED)
   @RequirePermission("create", "platform.school")
+  @AuditHandledInTransaction(
+    "School provisioning audited atomically inside platform_provision_school and PlatformAuditService",
+  )
   @ApiOperation({
     summary: "Provision a new tenant school with SECURITY DEFINER and built-in roles",
   })
@@ -67,6 +73,9 @@ export class PlatformSchoolController {
   @Post(":id/reseed-roles")
   @HttpCode(HttpStatus.OK)
   @RequirePermission("update", "platform.school")
+  @AuditHandledInTransaction(
+    "Role reseed audited atomically inside withPlatformTenant and PlatformAuditService",
+  )
   @ApiOperation({ summary: "Reseed/repair 12 built-in roles for a tenant school" })
   @ApiResponse({ status: 200, description: "Roles reseeded successfully" })
   @ApiResponse({ status: 403, description: "Forbidden: platform administrative scope required" })
@@ -83,6 +92,9 @@ export class PlatformSchoolController {
   @Post(":id/invites")
   @HttpCode(HttpStatus.CREATED)
   @RequirePermission("create", "platform.invite")
+  @AuditHandledInTransaction(
+    "Principal invite creation audited atomically inside withPlatformTenant",
+  )
   @ApiOperation({ summary: "Create and dispatch principal onboarding invite for a tenant school" })
   @ApiResponse({ status: 201, description: "Principal invitation created and dispatched" })
   @ApiResponse({ status: 400, description: "Validation error or invalid target school" })
@@ -96,6 +108,29 @@ export class PlatformSchoolController {
     const clientIp = req.ip || "127.0.0.1";
     const userAgent = req.headers["user-agent"];
     return this.platformSchoolService.createPrincipalInvite(id, req.user.userId, dto, {
+      ip: clientIp,
+      userAgent,
+    });
+  }
+
+  @Put(":id/features/:featureKey")
+  @HttpCode(HttpStatus.OK)
+  @RequirePermission("manage", "platform.plan")
+  @AuditHandledInTransaction("Feature toggle audited atomically inside withPlatformTenant")
+  @ApiOperation({ summary: "Enable or disable a feature flag for a tenant school" })
+  @ApiResponse({ status: 200, description: "Feature flag updated successfully" })
+  @ApiResponse({ status: 400, description: "Unknown feature key or invalid config schema" })
+  @ApiResponse({ status: 403, description: "Forbidden: platform administrative scope required" })
+  @ApiResponse({ status: 404, description: "School not found" })
+  async toggleFeature(
+    @Param("id") id: string,
+    @Param("featureKey") featureKey: string,
+    @Body(new ZodValidationPipe(toggleFeatureSchema)) dto: ToggleFeatureDto,
+    @Req() req: AuthenticatedPlatformRequest,
+  ) {
+    const clientIp = req.ip || "127.0.0.1";
+    const userAgent = req.headers["user-agent"];
+    return this.platformSchoolService.toggleFeature(id, featureKey, req.user.userId, dto, {
       ip: clientIp,
       userAgent,
     });

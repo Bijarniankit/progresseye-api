@@ -884,6 +884,62 @@ describe("Phase 13b-2: School Invites & Onboarding E2E Suite", () => {
         })
         .expect(404);
     });
+
+    it("should roll back school_invites insert if audit_logs write fails inside createStaffInvite transaction", async () => {
+      if (!dbAvailable) {
+        if (process.env.CI) throw new Error("Database is required in CI");
+        return;
+      }
+
+      const teacherRoleA = await prisma.role.findFirst({
+        where: { schoolId: schoolAId, slug: "teacher" },
+      });
+
+      const originalWithTenant = prisma.withTenant.bind(prisma);
+      const withTenantSpy = jest
+        .spyOn(prisma, "withTenant")
+        .mockImplementation(async (sId: string, fn: (tx: any) => Promise<any>) =>
+          originalWithTenant(sId, async (tx) => {
+            const proxiedTx = new Proxy(tx, {
+              get(target, prop) {
+                if (prop === "auditLog") {
+                  return {
+                    create: (args: any) => {
+                      if (args?.data?.action === "TENANCY.INVITE_CREATE") {
+                        throw new Error("Simulated audit_logs write failure");
+                      }
+                      return target.auditLog.create(args);
+                    },
+                  };
+                }
+                return Reflect.get(target, prop);
+              },
+            });
+            return fn(proxiedTx);
+          }),
+        );
+
+      try {
+        await request(app.getHttpServer())
+          .post("/api/v1/identity/invites")
+          .set("Authorization", `Bearer ${principalAToken}`)
+          .set("X-Forwarded-For", "198.51.100.119")
+          .send({
+            email: "rollback-audit@alpha.test",
+            roleId: teacherRoleA!.id,
+            firstName: "Rollback",
+            lastName: "Test",
+          })
+          .expect(500);
+
+        const persistedInvite = await prisma.schoolInvite.findFirst({
+          where: { schoolId: schoolAId, email: "rollback-audit@alpha.test" },
+        });
+        expect(persistedInvite).toBeNull();
+      } finally {
+        withTenantSpy.mockRestore();
+      }
+    });
   });
 
   describe("Tenant Isolation on school_invites Table", () => {

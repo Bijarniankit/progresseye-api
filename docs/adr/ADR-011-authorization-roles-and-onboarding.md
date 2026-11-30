@@ -163,12 +163,12 @@ The application enforces strict PostgreSQL Row-Level Security (`progresseye_app`
   - `JwtAuthGuard` restricts `2fa_setup_pending` tokens strictly to `POST /api/v1/auth/2fa/setup` and `POST /api/v1/auth/2fa/enable`. All other API routes reject the request with `403 Forbidden` (`2FA_SETUP_REQUIRED`).
   - Calling `enable2Fa` with `2fa_setup_pending` scope activates 2FA and immediately issues a full access session (access token + refresh cookie), eliminating the need for a separate login step.
 
-### 10. AuditInterceptor Contract (Phase 13b-2)
-- An `AuditInterceptor` captures all mutating requests (`POST`, `PUT`, `PATCH`, `DELETE`).
-- Captures: actor user ID, tenant school ID, target entity, request ID, and a before/after diff of modified fields.
-- Field values are sanitized using an allow-list; sensitive fields and personal identifiable information (PII) are logged as `"changed"` only without logging raw values.
-- Critical and platform operations fail immediately if audit logging fails (fail-closed).
-- Audit log retention policy follows `TODO-REAL-DATA`.
+### 10. AuditInterceptor Contract (Phase 13b-2b)
+- A global `AuditInterceptor` captures non-critical mutating requests (`POST`, `PUT`, `PATCH`, `DELETE`). Critical operations (provisioning, role changes, invites, user deactivation, feature toggles) audit atomically inside their own DB transaction and are marked `@AuditHandledInTransaction`.
+- **Before/After Snapshots**: Services record `{ entity, action, resourceId, before, after }` via a request-scoped `AsyncLocalStorage` store (`AuditContextService`); audit metadata is never attached to HTTP response objects. `AuditInterceptor` attaches `requestId`, HMAC `clientIpHash`, and `userAgent`.
+- **Allow-List & Auth Exclusion**: Field values are sanitized using a typed per-entity allow-list (`AUDIT_FIELD_ALLOWLIST`); unlisted fields are dropped and personal fields (`email`, `firstName`, `lastName`, `inviteEmail`, `phone`, etc.) are logged as `"[CHANGED]"` only. Routes under `/api/v1/auth/*` and `/api/v1/platform/auth/*` never log request or response bodies.
+- **Failure Semantics**: Critical operations fail and roll back their entire DB transaction if audit logging fails. For non-critical routes handled by `AuditInterceptor`, if the audit write fails after the handler has already committed, the interceptor retries briefly (up to 2 retries with 50ms backoff) and then fails closed with HTTP `500 Internal Server Error` (documented post-commit 500 behavior so audit failures are never silently dropped).
+- Audit log retention policy for `audit_logs` and `platform_audit_logs` follows `TODO-REAL-DATA` (tracked in `docs/design/PLACEHOLDERS.md`).
 
 ### 11. Conscious Architectural Deviations
 1. **System Tenant + `SECURITY DEFINER` vs Phase 11's Separate Platform Policies**:

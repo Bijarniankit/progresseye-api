@@ -884,6 +884,26 @@
         ]
       }
     },
+    "/api/v1/identity/features": {
+      "get": {
+        "operationId": "RoleController_getSchoolFeatures",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "School feature flags"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "List enabled feature flags for the current school tenant",
+        "tags": [
+          "Identity & Roles"
+        ]
+      }
+    },
     "/api/v1/identity/permissions": {
       "get": {
         "operationId": "RoleController_listPermissions",
@@ -1354,6 +1374,52 @@
           }
         ],
         "summary": "Create and dispatch principal onboarding invite for a tenant school",
+        "tags": [
+          "Platform School Provisioning"
+        ]
+      }
+    },
+    "/api/v1/platform/schools/{id}/features/{featureKey}": {
+      "put": {
+        "operationId": "PlatformSchoolController_toggleFeature",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "featureKey",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Feature flag updated successfully"
+          },
+          "400": {
+            "description": "Unknown feature key or invalid config schema"
+          },
+          "403": {
+            "description": "Forbidden: platform administrative scope required"
+          },
+          "404": {
+            "description": "School not found"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Enable or disable a feature flag for a tenant school",
         "tags": [
           "Platform School Provisioning"
         ]

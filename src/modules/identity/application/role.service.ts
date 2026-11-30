@@ -8,6 +8,7 @@ import type { Prisma } from "@prisma/client";
 import { hmacHash } from "../../../common/utils/sanitization";
 import { AppConfigService } from "../../../config/config.service";
 import { PrismaService } from "../../../infra/prisma/prisma.service";
+import { FEATURE_CATALOG } from "../../platform/domain/feature-catalog";
 import { PermissionCacheService } from "../domain/permission-cache.service";
 import {
   BUILT_IN_ROLES,
@@ -1017,6 +1018,35 @@ export class RoleService {
         expiresAt,
         message: "Invitation successfully dispatched.",
       };
+    });
+  }
+
+  /**
+   * Lists all catalog feature flags for the authenticated school tenant under RLS.
+   * Any feature without a DB row defaults to disabled (isEnabled: false).
+   */
+  async getSchoolFeatures(schoolId: string) {
+    return this.prisma.withTenant(schoolId, async (tx) => {
+      const rows = await tx.schoolFeature.findMany({
+        where: { schoolId },
+        select: {
+          featureKey: true,
+          isEnabled: true,
+          config: true,
+          updatedAt: true,
+        },
+      });
+
+      const byKey = new Map(rows.map((r) => [r.featureKey, r]));
+      return FEATURE_CATALOG.map((featureKey) => {
+        const row = byKey.get(featureKey);
+        return {
+          featureKey,
+          isEnabled: row?.isEnabled ?? false,
+          config: row?.config ?? null,
+          updatedAt: row?.updatedAt ?? null,
+        };
+      });
     });
   }
 }
