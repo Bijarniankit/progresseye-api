@@ -762,26 +762,27 @@ describe("Phase 13b-2b: Feature Flags, Subscription Plans & AuditInterceptor E2E
 
       // Assert all expected audit actions are persisted in audit_logs
       const rows = await prisma.auditLog.findMany({ where: { schoolId: schoolAId } });
-      const actions = new Set(rows.map((r) => r.action));
-      for (const expectedAction of [
-        "AUTH.TOKEN_ROTATED",
-        "AUTH.2FA_SETUP_INITIATED",
-        "AUTH.2FA_ENABLED",
-        "AUTH.RECOVERY_CODES_REGENERATED",
-        "AUTH.2FA_DISABLED",
-        "AUTH.PASSWORD_CHANGED",
-        "AUTH.LOGOUT",
-        "AUTH.SESSION_REVOKED",
-        "AUTH.LOGOUT_ALL",
-        "ROLE_CREATE",
-        "ROLE_UPDATE",
-        "ROLE_ASSIGN",
-        "ROLE_UNASSIGN",
-        "ROLE_DELETE",
-        "USER_DEACTIVATE",
-      ]) {
-        expect(actions.has(expectedAction)).toBe(true);
-      }
+      const actions = rows.map((r) => r.action);
+      expect(actions).toEqual(
+        expect.arrayContaining([
+          "AUTH.TOKEN_ROTATED",
+          "AUTH.2FA_SETUP_INITIATED",
+          "AUTH.2FA_ENABLED",
+          "AUTH.RECOVERY_CODES_REGENERATED",
+          "AUTH.2FA_DISABLED",
+          "AUTH.PASSWORD_CHANGED",
+          "AUTH.LOGOUT",
+          "AUTH.SESSION_REVOKED",
+          `DELETE /api/v1/auth/sessions/${targetSessId}`,
+          "AUTH.LOGOUT_ALL",
+          "ROLE_CREATE",
+          "ROLE_UPDATE",
+          "ROLE_ASSIGN",
+          "ROLE_UNASSIGN",
+          "ROLE_DELETE",
+          "USER_DEACTIVATE",
+        ]),
+      );
       expect(rotatedRefresh).toBeTruthy();
     });
   });
