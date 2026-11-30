@@ -218,12 +218,7 @@ describe("Route Permission Coverage (Phase 13)", () => {
         ) {
           continue;
         }
-        assertFeatureGuardReachable(
-          metatype,
-          handler,
-          reflector,
-          `${metatype.name}.${methodName}`,
-        );
+        assertFeatureGuardReachable(metatype, handler, reflector, `${metatype.name}.${methodName}`);
       }
     }
 
