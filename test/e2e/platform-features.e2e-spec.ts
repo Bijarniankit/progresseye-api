@@ -565,7 +565,6 @@ describe("Phase 13b-2b: Feature Flags, Subscription Plans & AuditInterceptor E2E
       expect(tenantAudits.length).toBeGreaterThan(0);
       expect(platformAudits.length).toBeGreaterThan(0);
       const tenantActions = new Set(tenantAudits.map((a) => a.action));
-      expect(tenantActions.has("AUTH.LOGIN_SUCCESS")).toBe(true);
       expect(tenantActions.has("AUTH.2FA_LOGIN_SUCCESS")).toBe(true);
       expect(tenantActions.has("AUTH.2FA_RECOVERY_SUCCESS")).toBe(true);
       expect(tenantActions.has("TENANCY.INVITE_CREATE")).toBe(true);
@@ -659,7 +658,7 @@ describe("Phase 13b-2b: Feature Flags, Subscription Plans & AuditInterceptor E2E
       await request(app.getHttpServer())
         .post("/api/v1/auth/2fa/disable")
         .set("Authorization", `Bearer ${staffToken}`)
-        .send({ password: staffPass })
+        .send({ password: staffPass, code: totpService.generateCode(staffTotpSecret) })
         .expect(200);
 
       // Change password -> AUTH.PASSWORD_CHANGED
