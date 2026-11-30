@@ -1082,6 +1082,13 @@ export class AuthService {
       recoveryCodeHashes: hashedCodes,
     });
 
+    await this.sessionRepository.recordAuditLog({
+      schoolId,
+      actorId: userId,
+      action: "AUTH.2FA_ENABLED",
+      entityId: userId,
+    });
+
     this.logger.log({
       event: "tenant_audit",
       action: "AUTH.2FA_ENABLED",
@@ -1442,6 +1449,13 @@ export class AuthService {
 
     await this.sessionRepository.disableTwoFactor(schoolId, userId, currentSessionId);
 
+    await this.sessionRepository.recordAuditLog({
+      schoolId,
+      actorId: userId,
+      action: "AUTH.2FA_DISABLED",
+      entityId: userId,
+    });
+
     this.logger.log({
       event: "tenant_audit",
       action: "AUTH.2FA_DISABLED",
@@ -1486,6 +1500,13 @@ export class AuthService {
       userId,
       recoveryCodeHashes: hashedCodes,
       currentSessionId,
+    });
+
+    await this.sessionRepository.recordAuditLog({
+      schoolId,
+      actorId: userId,
+      action: "AUTH.RECOVERY_CODES_REGENERATED",
+      entityId: userId,
     });
 
     this.logger.log({
