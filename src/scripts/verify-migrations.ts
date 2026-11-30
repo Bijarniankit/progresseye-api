@@ -174,7 +174,7 @@ async function main() {
   }
 
   console.log(
-    "Real main schema (migrations 1-8) applied and 2 schools seeded with pre-13b-2 parent/trimmed-role permissions.",
+    "Real main schema (migrations 1-9) applied and schools (main-school, matrix-1, matrix-2) seeded prior to 20261114000000.",
   );
 
   // Configure progresseye_owner credentials & ownership for deploying 20261113000000 as progresseye_owner
@@ -267,20 +267,52 @@ async function main() {
   }
   console.log("Verified Phase 13b-2a school_invites table preserved cleanly.");
 
-  const plansCount: Array<{ count: bigint }> = await upgradePrisma.$queryRaw`
-    SELECT COUNT(*)::bigint AS count FROM subscription_plans;
+  const seededPlans: Array<{ slug: string }> = await upgradePrisma.$queryRaw`
+    SELECT slug FROM subscription_plans ORDER BY slug ASC;
   `;
-  if (Number(plansCount[0]?.count ?? 0) < 3) {
-    throw new Error("Phase 13b-2b subscription_plans catalog was not seeded!");
+  const planSlugs = seededPlans.map((p) => p.slug);
+  if (
+    planSlugs.length !== 3 ||
+    !planSlugs.includes("starter") ||
+    !planSlugs.includes("growth") ||
+    !planSlugs.includes("enterprise")
+  ) {
+    throw new Error(
+      `Phase 13b-2b subscription_plans catalog mismatch: got [${planSlugs.join(", ")}]`,
+    );
   }
+
+  const preExistingSchools: Array<{ slug: string; subscription_plan_id: string | null }> =
+    await upgradePrisma.$queryRaw`
+      SELECT slug, subscription_plan_id FROM schools WHERE slug IN ('main-school', 'matrix-1', 'matrix-2');
+    `;
+  if (preExistingSchools.length < 2) {
+    throw new Error("Expected at least 2 pre-existing seeded schools after upgrade!");
+  }
+  if (preExistingSchools.some((s) => s.subscription_plan_id !== null)) {
+    throw new Error("Existing schools must have subscription_plan_id = NULL after upgrade!");
+  }
+
   const schoolFeaturesTable: any[] = await upgradePrisma.$queryRaw`
     SELECT tablename FROM pg_tables WHERE schemaname = 'public' AND tablename = 'school_features';
   `;
   if (schoolFeaturesTable.length !== 1) {
     throw new Error("Phase 13b-2b school_features table not found!");
   }
+
+  const existingSchoolFeatureRows: Array<{ count: bigint }> = await upgradePrisma.$queryRaw`
+    SELECT COUNT(*)::bigint AS count
+    FROM school_features sf
+    JOIN schools s ON s.id = sf.school_id
+    WHERE s.slug IN ('main-school', 'matrix-1', 'matrix-2');
+  `;
+  if (Number(existingSchoolFeatureRows[0]?.count ?? -1) !== 0) {
+    throw new Error(
+      "Existing schools must have 0 school_features rows (default disabled) after upgrade!",
+    );
+  }
   console.log(
-    "Verified Phase 13b-2b subscription_plans catalog and school_features table deployed cleanly as progresseye_owner.",
+    "Verified Phase 13b-2b: 3 subscription_plans seeded, existing schools have subscription_plan_id IS NULL and 0 school_features rows (default disabled) as progresseye_owner.",
   );
 
   await upgradePrisma.$disconnect();

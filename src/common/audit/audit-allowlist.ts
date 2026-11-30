@@ -42,11 +42,13 @@ export const AUDIT_FIELD_ALLOWLIST: Record<AuditedEntity, readonly string[]> = {
 
 /**
  * Filters a snapshot object strictly to the entity's allow-listed fields
- * and masks any personal fields as "[CHANGED]".
+ * and masks personal fields as "[CHANGED]" only when they differ from the counterpart snapshot
+ * (or when no counterpart snapshot is provided).
  */
 export function sanitizeAuditSnapshot(
   entity: AuditedEntity,
   snapshot: Record<string, unknown> | undefined | null,
+  counterpart?: Record<string, unknown> | null,
 ): Record<string, unknown> | undefined {
   if (!snapshot || typeof snapshot !== "object") {
     return undefined;
@@ -60,6 +62,14 @@ export function sanitizeAuditSnapshot(
       continue;
     }
     if (PERSONAL_AUDIT_FIELDS.has(key)) {
+      if (
+        counterpart &&
+        typeof counterpart === "object" &&
+        Object.hasOwn(counterpart, key) &&
+        counterpart[key] === value
+      ) {
+        continue;
+      }
       sanitized[key] = "[CHANGED]";
     } else {
       sanitized[key] = value;

@@ -221,6 +221,9 @@ describe("PlatformAuthService", () => {
       const result = await service.setup2Fa("valid-token");
       expect(result.secret).toBe("plain-secret");
       expect(mockSessionRepo.upsertTwoFactorSecret).toHaveBeenCalled();
+      expect(mockPlatformAudit.recordEvent).toHaveBeenCalledWith(
+        expect.objectContaining({ action: "PLATFORM_2FA_SETUP_INITIATED" }),
+      );
     });
   });
 

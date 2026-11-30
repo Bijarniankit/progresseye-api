@@ -559,9 +559,19 @@ describe("Phase 13b-2b: Feature Flags, Subscription Plans & AuditInterceptor E2E
         })
         .expect(200);
 
-      // 3. Assert NONE of the real captured secrets exist in audit_logs or platform_audit_logs
+      // 3. Positive control: assert expected audit rows actually exist so secret checks cannot pass vacuously
       const tenantAudits = await prisma.auditLog.findMany({ where: { schoolId: schoolAId } });
       const platformAudits = await prisma.platformAuditLog.findMany();
+      expect(tenantAudits.length).toBeGreaterThan(0);
+      expect(platformAudits.length).toBeGreaterThan(0);
+      const tenantActions = new Set(tenantAudits.map((a) => a.action));
+      expect(tenantActions.has("AUTH.LOGIN_SUCCESS")).toBe(true);
+      expect(tenantActions.has("AUTH.2FA_LOGIN_SUCCESS")).toBe(true);
+      expect(tenantActions.has("AUTH.2FA_RECOVERY_SUCCESS")).toBe(true);
+      expect(tenantActions.has("TENANCY.INVITE_CREATE")).toBe(true);
+      expect(tenantActions.has("AUTH.INVITE_JOINED")).toBe(true);
+
+      // 4. Assert NONE of the real captured secrets exist in audit_logs or platform_audit_logs
       const serialized = JSON.stringify({ tenantAudits, platformAudits });
 
       expect(serialized).not.toContain(realPassword);
@@ -569,6 +579,211 @@ describe("Phase 13b-2b: Feature Flags, Subscription Plans & AuditInterceptor E2E
       expect(serialized).not.toContain(liveTotpCode);
       expect(serialized).not.toContain(capturedRecoveryCode);
       expect(serialized).not.toContain(principalSecret);
+    });
+
+    it("should write audit_logs rows for change-password, logout, logout-all, refresh, 2fa setup/enable/regenerate/disable, sessions delete, role CRUD/clone/assign/unassign, and user deactivate", async () => {
+      if (!dbAvailable) {
+        if (process.env.CI) throw new Error("Database is required in CI");
+        return;
+      }
+
+      // Create a dedicated staff user for auth lifecycle audit checks (so principalAToken stays intact)
+      const staffUserId = uuidv7();
+      const staffEmail = `audit-staff-${Date.now().toString().slice(-5)}@alpha.test`;
+      const staffPass = "AuditStaffPass123!";
+      const staffHash = await argon2.hash(staffPass);
+      const teacherRole = await prisma.role.findFirst({
+        where: { schoolId: schoolAId, slug: "teacher" },
+      });
+      await prisma.user.create({
+        data: {
+          id: staffUserId,
+          schoolId: schoolAId,
+          email: staffEmail,
+          passwordHash: staffHash,
+          firstName: "Audit",
+          lastName: "Staff",
+          isActive: true,
+          emailVerifiedAt: new Date(),
+        },
+      });
+      await prisma.userRole.create({
+        data: { schoolId: schoolAId, userId: staffUserId, roleId: teacherRole!.id },
+      });
+
+      // Login as staff (mobile clientType to get refreshToken in body)
+      const staffLogin = await request(app.getHttpServer())
+        .post("/api/v1/auth/login")
+        .set("X-Forwarded-For", "198.51.100.220")
+        .send({
+          schoolSlug,
+          email: staffEmail,
+          password: staffPass,
+          clientType: "mobile",
+        })
+        .expect(200);
+      let staffToken = staffLogin.body.accessToken as string;
+      const staffRefresh = staffLogin.body.refreshToken as string;
+
+      // Refresh token rotation -> AUTH.TOKEN_ROTATED
+      const refreshRes = await request(app.getHttpServer())
+        .post("/api/v1/auth/refresh")
+        .set("X-Forwarded-For", "198.51.100.221")
+        .send({ refreshToken: staffRefresh, clientType: "mobile" })
+        .expect(200);
+      staffToken = refreshRes.body.accessToken as string;
+      const rotatedRefresh = refreshRes.body.refreshToken as string;
+
+      // 2FA setup -> AUTH.2FA_SETUP_INITIATED
+      const setupRes = await request(app.getHttpServer())
+        .post("/api/v1/auth/2fa/setup")
+        .set("Authorization", `Bearer ${staffToken}`)
+        .expect(200);
+      const staffTotpSecret = setupRes.body.secret as string;
+
+      // 2FA enable -> AUTH.2FA_ENABLED
+      await request(app.getHttpServer())
+        .post("/api/v1/auth/2fa/enable")
+        .set("Authorization", `Bearer ${staffToken}`)
+        .send({ code: totpService.generateCode(staffTotpSecret) })
+        .expect(200);
+
+      // Regenerate recovery codes -> AUTH.RECOVERY_CODES_REGENERATED
+      await request(app.getHttpServer())
+        .post("/api/v1/auth/2fa/recovery/regenerate")
+        .set("Authorization", `Bearer ${staffToken}`)
+        .send({ password: staffPass })
+        .expect(200);
+
+      // 2FA disable -> AUTH.2FA_DISABLED
+      await request(app.getHttpServer())
+        .post("/api/v1/auth/2fa/disable")
+        .set("Authorization", `Bearer ${staffToken}`)
+        .send({ password: staffPass })
+        .expect(200);
+
+      // Change password -> AUTH.PASSWORD_CHANGED
+      const newStaffPass = "AuditStaffPass456!";
+      await request(app.getHttpServer())
+        .post("/api/v1/auth/change-password")
+        .set("Authorization", `Bearer ${staffToken}`)
+        .send({ currentPassword: staffPass, newPassword: newStaffPass })
+        .expect(200);
+
+      // Re-login to test logout & logout-all & session revoke
+      const reLogin1 = await request(app.getHttpServer())
+        .post("/api/v1/auth/login")
+        .set("X-Forwarded-For", "198.51.100.222")
+        .send({ schoolSlug, email: staffEmail, password: newStaffPass, clientType: "mobile" })
+        .expect(200);
+      const reLogin2 = await request(app.getHttpServer())
+        .post("/api/v1/auth/login")
+        .set("X-Forwarded-For", "198.51.100.223")
+        .send({ schoolSlug, email: staffEmail, password: newStaffPass, clientType: "mobile" })
+        .expect(200);
+      const session2Token = reLogin2.body.accessToken as string;
+
+      // Logout single session -> AUTH.LOGOUT
+      await request(app.getHttpServer())
+        .post("/api/v1/auth/logout")
+        .send({ refreshToken: reLogin1.body.refreshToken })
+        .expect(200);
+
+      // List sessions & delete one -> AUTH.SESSION_REVOKED + AuditInterceptor
+      const sessList = await request(app.getHttpServer())
+        .get("/api/v1/auth/sessions")
+        .set("Authorization", `Bearer ${session2Token}`)
+        .expect(200);
+      const targetSessId = sessList.body.sessions[0]?.id as string;
+      await request(app.getHttpServer())
+        .delete(`/api/v1/auth/sessions/${targetSessId}`)
+        .set("Authorization", `Bearer ${session2Token}`)
+        .expect(200);
+
+      // Re-login and logout-all -> AUTH.LOGOUT_ALL
+      const reLogin3 = await request(app.getHttpServer())
+        .post("/api/v1/auth/login")
+        .set("X-Forwarded-For", "198.51.100.224")
+        .send({ schoolSlug, email: staffEmail, password: newStaffPass })
+        .expect(200);
+      await request(app.getHttpServer())
+        .post("/api/v1/auth/logout-all")
+        .set("Authorization", `Bearer ${reLogin3.body.accessToken}`)
+        .expect(200);
+
+      // Role routes: create, clone, update, assign, unassign, delete + user deactivate
+      const roleCreateRes = await request(app.getHttpServer())
+        .post("/api/v1/identity/roles")
+        .set("Authorization", `Bearer ${principalAToken}`)
+        .send({
+          name: "Audit Probe Role",
+          slug: `audit-probe-${Date.now().toString().slice(-4)}`,
+          permissionCodes: ["identity.role.read"],
+        })
+        .expect(201);
+      const createdRoleId = roleCreateRes.body.id as string;
+
+      const roleCloneRes = await request(app.getHttpServer())
+        .post(`/api/v1/identity/roles/${createdRoleId}/clone`)
+        .set("Authorization", `Bearer ${principalAToken}`)
+        .send({
+          name: "Audit Probe Clone",
+          slug: `audit-clone-${Date.now().toString().slice(-4)}`,
+        })
+        .expect(201);
+      const clonedRoleId = roleCloneRes.body.id as string;
+
+      await request(app.getHttpServer())
+        .put(`/api/v1/identity/roles/${createdRoleId}`)
+        .set("Authorization", `Bearer ${principalAToken}`)
+        .send({ name: "Audit Probe Role Updated" })
+        .expect(200);
+
+      await request(app.getHttpServer())
+        .post("/api/v1/identity/roles/assign")
+        .set("Authorization", `Bearer ${principalAToken}`)
+        .send({ userId: staffUserId, roleId: createdRoleId })
+        .expect(200);
+
+      await request(app.getHttpServer())
+        .post("/api/v1/identity/roles/unassign")
+        .set("Authorization", `Bearer ${principalAToken}`)
+        .send({ userId: staffUserId, roleId: createdRoleId })
+        .expect(200);
+
+      await request(app.getHttpServer())
+        .delete(`/api/v1/identity/roles/${clonedRoleId}`)
+        .set("Authorization", `Bearer ${principalAToken}`)
+        .expect(200);
+
+      await request(app.getHttpServer())
+        .post(`/api/v1/identity/users/${staffUserId}/deactivate`)
+        .set("Authorization", `Bearer ${principalAToken}`)
+        .expect(200);
+
+      // Assert all expected audit actions are persisted in audit_logs
+      const rows = await prisma.auditLog.findMany({ where: { schoolId: schoolAId } });
+      const actions = new Set(rows.map((r) => r.action));
+      for (const expectedAction of [
+        "AUTH.TOKEN_ROTATED",
+        "AUTH.2FA_SETUP_INITIATED",
+        "AUTH.2FA_ENABLED",
+        "AUTH.RECOVERY_CODES_REGENERATED",
+        "AUTH.2FA_DISABLED",
+        "AUTH.PASSWORD_CHANGED",
+        "AUTH.LOGOUT",
+        "AUTH.SESSION_REVOKED",
+        "AUTH.LOGOUT_ALL",
+        "ROLE_CREATE",
+        "ROLE_UPDATE",
+        "ROLE_ASSIGN",
+        "ROLE_UNASSIGN",
+        "ROLE_DELETE",
+        "USER_DEACTIVATE",
+      ]) {
+        expect(actions.has(expectedAction)).toBe(true);
+      }
+      expect(rotatedRefresh).toBeTruthy();
     });
   });
 });

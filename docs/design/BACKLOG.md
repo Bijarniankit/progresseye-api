@@ -166,6 +166,17 @@ Deferred maintenance chores and dependency upgrades scheduled for execution at t
 - **Checklist Item**:
   - Enqueue invite emails into `outbox_events` inside the transaction (or dispatch in a post-commit hook after transaction completion) so emails are never delivered for rolled-back transactions, while preserving idempotent resend/revoke semantics (Item 25).
 
+### 28. Add `@Authenticated` Enabled-Features Read for All Roles (Phase 14 Sidebar)
+- **Context**: `GET /api/v1/identity/features` is currently guarded by `@RequirePermission("read", "tenancy.school")`, which is not held by non-admin roles (`teacher`, `student`, `parent`, etc.). Phase 14's frontend shell/sidebar needs every authenticated user to know which optional modules are enabled for their school.
+- **Checklist Item**:
+  - Add an `@Authenticated("Returns enabled feature keys for the current user's school")` endpoint (e.g. `GET /api/v1/identity/features/enabled` or `GET /api/v1/auth/me` extension) returning only the active `featureKey` strings (without sensitive config) for any authenticated tenant user.
+
+### 29. Feature Cache Eviction vs Commit Race
+- **Context**: `PlatformSchoolService.toggleFeature` calls `featureCache.invalidate(schoolId)` inside the `withPlatformTenant` transaction before commit (matching Phase 13a `PermissionCacheService` semantics in Item 17). A concurrent reader hitting cache miss between `invalidate` and DB commit could temporarily re-populate Redis with the pre-commit feature set.
+- **Checklist Item**:
+  - Address alongside Item 17 using post-commit cache invalidation / outbox-driven eviction or short-TTL versioning.
+
+
 
 
 

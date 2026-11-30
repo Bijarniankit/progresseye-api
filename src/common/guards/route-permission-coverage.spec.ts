@@ -1,13 +1,57 @@
-import { METHOD_METADATA, PATH_METADATA } from "@nestjs/common/constants";
+import { UseGuards } from "@nestjs/common";
+import { GUARDS_METADATA, METHOD_METADATA, PATH_METADATA } from "@nestjs/common/constants";
 import { DiscoveryModule, DiscoveryService, MetadataScanner, Reflector } from "@nestjs/core";
 import { Test, type TestingModule } from "@nestjs/testing";
 import { AppModule } from "../../app.module";
+import { JwtAuthGuard } from "../../modules/identity/http/guards/jwt-auth.guard";
 import {
   AUTHENTICATED_JUSTIFICATION_KEY,
   IS_AUTHENTICATED_KEY,
 } from "../decorators/authenticated.decorator";
 import { IS_PUBLIC_KEY, PUBLIC_JUSTIFICATION_KEY } from "../decorators/public.decorator";
+import { REQUIRED_FEATURE_KEY, RequireFeature } from "../decorators/require-feature.decorator";
 import { REQUIRED_PERMISSIONS_KEY } from "../decorators/require-permission.decorator";
+import { FeatureFlagsGuard } from "./feature-flags.guard";
+import { PoliciesGuard } from "./policies.guard";
+
+function assertFeatureGuardReachable(
+  controllerClass: Function,
+  handler: Function,
+  reflector: Reflector,
+  label: string,
+): void {
+  const isPublic = reflector.getAllAndOverride<boolean>(IS_PUBLIC_KEY, [handler, controllerClass]);
+  if (isPublic) {
+    return;
+  }
+
+  const requiredFeature = reflector.getAllAndOverride<string | undefined>(REQUIRED_FEATURE_KEY, [
+    handler,
+    controllerClass,
+  ]);
+  if (!requiredFeature) {
+    return;
+  }
+
+  const classGuards: unknown[] = Reflect.getMetadata(GUARDS_METADATA, controllerClass) ?? [];
+  const methodGuards: unknown[] = Reflect.getMetadata(GUARDS_METADATA, handler) ?? [];
+  const guards = [...classGuards, ...methodGuards];
+
+  const jwtIdx = guards.indexOf(JwtAuthGuard);
+  const policiesIdx = guards.indexOf(PoliciesGuard);
+  const featureIdx = guards.indexOf(FeatureFlagsGuard);
+
+  if (featureIdx === -1) {
+    throw new Error(
+      `FeatureGuard Coverage Failure: ${label} declares @RequireFeature("${requiredFeature}") but cannot reach FeatureFlagsGuard.`,
+    );
+  }
+  if (jwtIdx === -1 || policiesIdx === -1 || featureIdx < jwtIdx || featureIdx < policiesIdx) {
+    throw new Error(
+      `FeatureGuard Order Failure: ${label} must run FeatureFlagsGuard after JwtAuthGuard and PoliciesGuard.`,
+    );
+  }
+}
 
 describe("Route Permission Coverage (Phase 13)", () => {
   let moduleRef: TestingModule | undefined;
@@ -158,5 +202,44 @@ describe("Route Permission Coverage (Phase 13)", () => {
     discovered.sort();
     expect(discovered).toHaveLength(49);
     expect(discovered).toMatchSnapshot();
+  });
+
+  it("should fail on any @RequireFeature route that cannot reach FeatureFlagsGuard after JwtAuthGuard and PoliciesGuard", () => {
+    const controllers = discoveryService.getControllers();
+    for (const wrapper of controllers) {
+      const { instance, metatype } = wrapper;
+      if (!instance || !metatype) continue;
+      const prototype = Object.getPrototypeOf(instance);
+      for (const methodName of metadataScanner.getAllMethodNames(prototype)) {
+        const handler = prototype[methodName];
+        if (
+          reflector.get(PATH_METADATA, handler) === undefined &&
+          reflector.get(METHOD_METADATA, handler) === undefined
+        ) {
+          continue;
+        }
+        assertFeatureGuardReachable(
+          metatype,
+          handler,
+          reflector,
+          `${metatype.name}.${methodName}`,
+        );
+      }
+    }
+
+    // Negative control: a @RequireFeature route missing FeatureFlagsGuard must fail loudly
+    @UseGuards(JwtAuthGuard, PoliciesGuard)
+    class BrokenFeatureController {
+      @RequireFeature("biometric_attendance")
+      brokenRoute() {}
+    }
+    expect(() =>
+      assertFeatureGuardReachable(
+        BrokenFeatureController,
+        BrokenFeatureController.prototype.brokenRoute,
+        reflector,
+        "BrokenFeatureController.brokenRoute",
+      ),
+    ).toThrow(/cannot reach FeatureFlagsGuard/);
   });
 });

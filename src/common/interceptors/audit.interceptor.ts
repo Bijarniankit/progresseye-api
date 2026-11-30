@@ -88,8 +88,12 @@ export class AuditInterceptor implements NestInterceptor {
     const entity: AuditedEntity = ctxData?.entity ?? "GENERIC";
     const action = ctxData?.action ?? `${request.method.toUpperCase()} ${url}`;
 
-    const before = isAuthRoute ? undefined : sanitizeAuditSnapshot(entity, ctxData?.before);
-    const after = isAuthRoute ? undefined : sanitizeAuditSnapshot(entity, ctxData?.after);
+    const before = isAuthRoute
+      ? undefined
+      : sanitizeAuditSnapshot(entity, ctxData?.before, ctxData?.after);
+    const after = isAuthRoute
+      ? undefined
+      : sanitizeAuditSnapshot(entity, ctxData?.after, ctxData?.before);
 
     const requestId =
       (request.headers["x-request-id"] as string | undefined) ?? request.id ?? "unknown";

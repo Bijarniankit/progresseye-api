@@ -1,5 +1,6 @@
 import { execSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { Writable } from "node:stream";
 import fastifyCookie from "@fastify/cookie";
@@ -1963,7 +1964,7 @@ describe("Phase 13a: Authorization & Role Designer E2E Suite", () => {
 
         await tempPrisma.$executeRawUnsafe(`GRANT ALL ON SCHEMA public TO progresseye_owner;`);
 
-        // Execute the WHOLE 20261113000000 migration.sql file as progresseye_owner (no regex splitting; fails loudly)
+        // Execute the WHOLE 20261113000000 migration.sql file once on the fresh database as progresseye_owner (fails loudly on any SQL error)
         const migrationPath = path.join(
           migrationsDir,
           "20261113000000_phase13b2_matrix_and_school_invites",
@@ -1972,6 +1973,27 @@ describe("Phase 13a: Authorization & Role Designer E2E Suite", () => {
         execSync(`pnpm prisma db execute --file "${migrationPath}" --url "${ownerTempDbUrl}"`, {
           encoding: "utf8",
         });
+
+        // Re-run Section 4 (matrix data migration) as progresseye_owner to verify idempotency
+        const fullSql = fs.readFileSync(migrationPath, "utf8");
+        const section4Marker =
+          "-- 4. Role Permission Data Migration: update built-in roles across all schools under tenant context";
+        const markerIdx = fullSql.indexOf(section4Marker);
+        if (markerIdx === -1) {
+          throw new Error(`Expected Section 4 marker not found in ${migrationPath}`);
+        }
+        const section4Sql = fullSql.slice(markerIdx);
+        const section4TmpPath = path.join(os.tmpdir(), `matrix-sec4-${Date.now()}.sql`);
+        fs.writeFileSync(section4TmpPath, section4Sql, "utf8");
+        try {
+          execSync(`pnpm prisma db execute --file "${section4TmpPath}" --url "${ownerTempDbUrl}"`, {
+            encoding: "utf8",
+          });
+        } finally {
+          if (fs.existsSync(section4TmpPath)) {
+            fs.unlinkSync(section4TmpPath);
+          }
+        }
 
         // Verify both schools updated + negative controls (teacher & principal) untouched
         for (const sId of [schoolM1, schoolM2]) {

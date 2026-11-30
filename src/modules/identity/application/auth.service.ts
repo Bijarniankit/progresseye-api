@@ -394,6 +394,10 @@ export class AuthService {
       this.tenantContext.validateTenantId(schoolId);
       const tokenHash = this.tokenService.hashToken(rawToken);
       await this.sessionRepository.revokeSessionByTokenHash(schoolId, tokenHash);
+      await this.sessionRepository.recordAuditLog({
+        schoolId,
+        action: "AUTH.LOGOUT",
+      });
     } catch {
       // Fail safely without throwing on logout
     }
@@ -810,6 +814,13 @@ export class AuthService {
 
     await this.authEmailNotificationService.sendEmailVerificationEmail(user.email, compoundToken);
 
+    await this.sessionRepository.recordAuditLog({
+      schoolId: school.id,
+      actorId: user.id,
+      action: "AUTH.EMAIL_VERIFICATION_RESENT",
+      entityId: user.id,
+    });
+
     return {
       message: "If an account matches that email, a verification link has been sent.",
     };
@@ -1009,6 +1020,13 @@ export class AuthService {
       encryptedSecret,
       iv,
       authTag,
+    });
+
+    await this.sessionRepository.recordAuditLog({
+      schoolId,
+      actorId: userId,
+      action: "AUTH.2FA_SETUP_INITIATED",
+      entityId: userId,
     });
 
     const uri = this.totpService.generateOtpAuthUri(

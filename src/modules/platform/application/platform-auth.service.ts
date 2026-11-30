@@ -179,6 +179,14 @@ export class PlatformAuthService {
       authTag,
     });
 
+    await this.platformAuditService.recordEvent({
+      actorUserId: user.id,
+      action: "PLATFORM_2FA_SETUP_INITIATED",
+      resource: "users",
+      resourceId: user.id,
+      payload: { email: "[CHANGED]" },
+    });
+
     return { secret, uri };
   }
 
