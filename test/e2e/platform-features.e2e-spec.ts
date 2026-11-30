@@ -753,7 +753,7 @@ describe("Phase 13b-2b: Feature Flags, Subscription Plans & AuditInterceptor E2E
       await request(app.getHttpServer())
         .delete(`/api/v1/identity/roles/${clonedRoleId}`)
         .set("Authorization", `Bearer ${principalAToken}`)
-        .expect(200);
+        .expect(204);
 
       await request(app.getHttpServer())
         .post(`/api/v1/identity/users/${staffUserId}/deactivate`)
