@@ -979,6 +979,49 @@ describe("Phase 13b-2b: Feature Flags, Subscription Plans & AuditInterceptor E2E
         .set("Authorization", `Bearer ${platformAdminToken}`)
         .expect(200);
       expect(underscoreRes.body.items).toHaveLength(0);
+
+      // Positive control: a school whose name literally contains % and _ IS matched when searching % or _
+      const literalSchoolId = uuidv7();
+      const literalSlug = `literal-pct-${Date.now().toString().slice(-5)}`;
+      await prisma.school.create({
+        data: {
+          id: literalSchoolId,
+          name: "100% Alpha_Beta School",
+          slug: literalSlug,
+          isActive: true,
+        },
+      });
+
+      const pctMatchRes = await request(app.getHttpServer())
+        .get("/api/v1/platform/schools?search=%25")
+        .set("Authorization", `Bearer ${platformAdminToken}`)
+        .expect(200);
+      expect(pctMatchRes.body.items).toHaveLength(1);
+      expect(pctMatchRes.body.items[0].id).toBe(literalSchoolId);
+
+      const underscoreMatchRes = await request(app.getHttpServer())
+        .get("/api/v1/platform/schools?search=_")
+        .set("Authorization", `Bearer ${platformAdminToken}`)
+        .expect(200);
+      expect(underscoreMatchRes.body.items).toHaveLength(1);
+      expect(underscoreMatchRes.body.items[0].id).toBe(literalSchoolId);
+
+      // Inactive school (is_active = false): hidden under schools_tenant_isolation (active schools only; BACKLOG 30)
+      const inactiveSchoolId = uuidv7();
+      const inactiveSlug = `inactive-school-${Date.now().toString().slice(-5)}`;
+      await prisma.school.create({
+        data: {
+          id: inactiveSchoolId,
+          name: "Suspended Inactive School",
+          slug: inactiveSlug,
+          isActive: false,
+        },
+      });
+      const inactiveSearchRes = await request(app.getHttpServer())
+        .get(`/api/v1/platform/schools?search=${inactiveSlug}`)
+        .set("Authorization", `Bearer ${platformAdminToken}`)
+        .expect(200);
+      expect(inactiveSearchRes.body.items).toHaveLength(0);
     });
 
     it("GET /api/v1/identity/features/enabled: accessible to teacher (no tenancy.school.read), returns keys only, serves stale cache within 15m TTL until evicted, and enforces 2FA for un-enrolled principal", async () => {

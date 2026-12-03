@@ -176,6 +176,12 @@ Deferred maintenance chores and dependency upgrades scheduled for execution at t
 - **Checklist Item**:
   - Address alongside Item 17 using post-commit cache invalidation / outbox-driven eviction or short-TTL versioning.
 
+### 30. Support Listing Inactive / Suspended Schools in Platform Admin
+- **Context**: `GET /api/v1/platform/schools` runs as `progresseye_app` with `app.current_school_id = ''` under `schools_tenant_isolation` RLS, which exposes **active schools only** (`is_active = true`). Consequently, `isActive` on returned rows is currently always `true` and `is_active = false` schools are hidden.
+- **Checklist Item**:
+  - When school suspension/deactivation (`is_active = false`) is implemented, add a platform-scoped `SECURITY DEFINER` function or RLS clause so `platform_admin` can list and reactivate inactive schools.
+
+
 
 
 

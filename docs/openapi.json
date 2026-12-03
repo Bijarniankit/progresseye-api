@@ -910,7 +910,14 @@
         "parameters": [],
         "responses": {
           "200": {
-            "description": "Enabled feature keys"
+            "description": "Enabled feature keys",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnabledFeaturesResponseDto"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -1303,7 +1310,7 @@
         "parameters": [],
         "responses": {
           "200": {
-            "description": "Paginated school list"
+            "description": "Paginated active school list"
           }
         },
         "security": [
@@ -1311,7 +1318,7 @@
             "bearer": []
           }
         ],
-        "summary": "List provisioned school tenants (paginated)",
+        "summary": "List active provisioned school tenants (paginated)",
         "tags": [
           "Platform School Provisioning"
         ]
@@ -2122,6 +2129,20 @@
           "schoolSlug",
           "email",
           "phoneNumber"
+        ]
+      },
+      "EnabledFeaturesResponseDto": {
+        "type": "object",
+        "properties": {
+          "enabledFeatures": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "enabledFeatures"
         ]
       },
       "Function": {

@@ -28,6 +28,7 @@ import {
   type CreateRoleDto,
   cloneRoleSchema,
   createRoleSchema,
+  EnabledFeaturesResponseDto,
   type UpdateRoleDto,
   updateRoleSchema,
 } from "../dto/role.dto";
@@ -59,7 +60,11 @@ export class RoleController {
   @Get("features/enabled")
   @Authenticated("Returns enabled feature keys for the current user's school")
   @ApiOperation({ summary: "List enabled feature keys for the current school tenant" })
-  @ApiResponse({ status: 200, description: "Enabled feature keys" })
+  @ApiResponse({
+    status: 200,
+    description: "Enabled feature keys",
+    type: EnabledFeaturesResponseDto,
+  })
   async getEnabledSchoolFeatures(@Req() req: AuthenticatedRequest) {
     return this.roleService.getEnabledSchoolFeatures(req.user.schoolId);
   }

@@ -1,3 +1,4 @@
+import { createZodDto } from "nestjs-zod";
 import { z } from "zod";
 
 export const createRoleSchema = z.object({
@@ -45,3 +46,9 @@ export const assignRoleSchema = z.object({
 });
 
 export type AssignRoleDto = z.infer<typeof assignRoleSchema>;
+
+export const EnabledFeaturesResponseSchema = z.object({
+  enabledFeatures: z.array(z.string()),
+});
+
+export class EnabledFeaturesResponseDto extends createZodDto(EnabledFeaturesResponseSchema) {}

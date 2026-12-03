@@ -51,8 +51,8 @@ export class PlatformSchoolController {
 
   @Get()
   @RequirePermission("read", "platform.school")
-  @ApiOperation({ summary: "List provisioned school tenants (paginated)" })
-  @ApiResponse({ status: 200, description: "Paginated school list" })
+  @ApiOperation({ summary: "List active provisioned school tenants (paginated)" })
+  @ApiResponse({ status: 200, description: "Paginated active school list" })
   async listSchools(
     @Query(new ZodValidationPipe(ListSchoolsQuerySchema)) query: ListSchoolsQueryDto,
   ) {
