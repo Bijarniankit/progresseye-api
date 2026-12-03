@@ -149,9 +149,41 @@ describe("Phase 13b-2b: Feature Flags, Subscription Plans & AuditInterceptor E2E
         },
       });
 
-      const platRole = await prisma.role.findFirst({
+      await roleService.seedGlobalPermissions();
+      let platRole = await prisma.role.findFirst({
         where: { schoolId: SYSTEM_TENANT_ID, slug: "platform_admin" },
       });
+      if (!platRole) {
+        platRole = await prisma.role.create({
+          data: {
+            schoolId: SYSTEM_TENANT_ID,
+            name: "Platform Administrator",
+            slug: "platform_admin",
+            description: "Global platform root administrator",
+            isSystem: true,
+          },
+        });
+      }
+      const platformPerms = await prisma.permission.findMany({
+        where: { module: "platform" },
+      });
+      for (const p of platformPerms) {
+        await prisma.rolePermission.upsert({
+          where: {
+            schoolId_roleId_permissionId: {
+              schoolId: SYSTEM_TENANT_ID,
+              roleId: platRole.id,
+              permissionId: p.id,
+            },
+          },
+          update: {},
+          create: {
+            schoolId: SYSTEM_TENANT_ID,
+            roleId: platRole.id,
+            permissionId: p.id,
+          },
+        });
+      }
       const existingAdmin = await prisma.user.findFirst({
         where: { schoolId: SYSTEM_TENANT_ID, email: "superadmin-13b2b@progresseye.internal" },
       });
