@@ -1,11 +1,13 @@
 import {
   Body,
   Controller,
+  Get,
   HttpCode,
   HttpStatus,
   Param,
   Post,
   Put,
+  Query,
   Req,
   UseGuards,
   UseInterceptors,
@@ -25,6 +27,8 @@ import {
   CreatePrincipalInviteSchema,
   type CreateSchoolDto,
   CreateSchoolSchema,
+  type ListSchoolsQueryDto,
+  ListSchoolsQuerySchema,
 } from "../dto/platform-school.dto";
 import { PlatformGuard } from "../guards/platform.guard";
 
@@ -44,6 +48,16 @@ interface AuthenticatedPlatformRequest extends FastifyRequest {
 @Controller("platform/schools")
 export class PlatformSchoolController {
   constructor(private readonly platformSchoolService: PlatformSchoolService) {}
+
+  @Get()
+  @RequirePermission("read", "platform.school")
+  @ApiOperation({ summary: "List provisioned school tenants (paginated)" })
+  @ApiResponse({ status: 200, description: "Paginated school list" })
+  async listSchools(
+    @Query(new ZodValidationPipe(ListSchoolsQuerySchema)) query: ListSchoolsQueryDto,
+  ) {
+    return this.platformSchoolService.listSchools(query);
+  }
 
   @Post()
   @HttpCode(HttpStatus.CREATED)

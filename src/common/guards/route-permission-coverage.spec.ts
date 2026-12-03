@@ -200,7 +200,7 @@ describe("Route Permission Coverage (Phase 13)", () => {
     }
 
     discovered.sort();
-    expect(discovered).toHaveLength(49);
+    expect(discovered).toHaveLength(51);
     expect(discovered).toMatchSnapshot();
   });
 

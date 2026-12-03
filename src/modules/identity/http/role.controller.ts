@@ -56,6 +56,14 @@ export class RoleController {
     return this.roleService.getSchoolFeatures(req.user.schoolId);
   }
 
+  @Get("features/enabled")
+  @Authenticated("Returns enabled feature keys for the current user's school")
+  @ApiOperation({ summary: "List enabled feature keys for the current school tenant" })
+  @ApiResponse({ status: 200, description: "Enabled feature keys" })
+  async getEnabledSchoolFeatures(@Req() req: AuthenticatedRequest) {
+    return this.roleService.getEnabledSchoolFeatures(req.user.schoolId);
+  }
+
   @Get("permissions")
   @RequirePermission("read", "identity.role")
   @ApiOperation({ summary: "List all global system permissions" })

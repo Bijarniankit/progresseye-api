@@ -19,7 +19,11 @@ import { TokenService } from "../../identity/domain/token.service";
 import { AuthEmailNotificationService } from "../../identity/infra/auth-email-notification.service";
 import { FeatureCacheService } from "../domain/feature-cache.service";
 import { isValidFeatureKey, type ToggleFeatureDto } from "../domain/feature-catalog";
-import type { CreatePrincipalInviteDto, CreateSchoolDto } from "../dto/platform-school.dto";
+import type {
+  CreatePrincipalInviteDto,
+  CreateSchoolDto,
+  ListSchoolsQueryDto,
+} from "../dto/platform-school.dto";
 import { PlatformAuditService } from "./platform-audit.service";
 
 @Injectable()
@@ -419,5 +423,71 @@ export class PlatformSchoolService {
         );
       },
     );
+  }
+
+  /**
+   * Lists provisioned school tenants across tenants (paginated) as progresseye_app.
+   * Clears app.current_school_id inside the transaction so schools_tenant_isolation
+   * exposes active schools under FORCE RLS while excluding SYSTEM_TENANT_ID.
+   */
+  async listSchools(query: ListSchoolsQueryDto) {
+    const page = query.page ?? 1;
+    const limit = query.limit ?? 20;
+    const skip = (page - 1) * limit;
+    const search = query.search?.trim();
+
+    const where: Prisma.SchoolWhereInput = {
+      id: { not: SYSTEM_TENANT_ID },
+      deletedAt: null,
+      ...(search
+        ? {
+            OR: [
+              { name: { contains: search, mode: "insensitive" } },
+              { slug: { contains: search, mode: "insensitive" } },
+            ],
+          }
+        : {}),
+    };
+
+    return this.prisma.$transaction(async (tx) => {
+      await tx.$executeRaw`SELECT set_config('app.current_school_id', '', true)`;
+
+      const [rows, total] = await Promise.all([
+        tx.school.findMany({
+          where,
+          orderBy: [{ createdAt: "desc" }, { id: "asc" }],
+          skip,
+          take: limit,
+          select: {
+            id: true,
+            name: true,
+            slug: true,
+            isActive: true,
+            createdAt: true,
+            subscriptionPlan: {
+              select: {
+                slug: true,
+                name: true,
+              },
+            },
+          },
+        }),
+        tx.school.count({ where }),
+      ]);
+
+      return {
+        items: rows.map((row) => ({
+          id: row.id,
+          name: row.name,
+          slug: row.slug,
+          plan: row.subscriptionPlan ?? null,
+          isActive: row.isActive,
+          createdAt: row.createdAt,
+        })),
+        total,
+        page,
+        limit,
+      };
+    });
   }
 }

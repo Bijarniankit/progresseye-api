@@ -904,6 +904,26 @@
         ]
       }
     },
+    "/api/v1/identity/features/enabled": {
+      "get": {
+        "operationId": "RoleController_getEnabledSchoolFeatures",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "Enabled feature keys"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "List enabled feature keys for the current school tenant",
+        "tags": [
+          "Identity & Roles"
+        ]
+      }
+    },
     "/api/v1/identity/permissions": {
       "get": {
         "operationId": "RoleController_listPermissions",
@@ -1278,6 +1298,24 @@
       }
     },
     "/api/v1/platform/schools": {
+      "get": {
+        "operationId": "PlatformSchoolController_listSchools",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "Paginated school list"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "List provisioned school tenants (paginated)",
+        "tags": [
+          "Platform School Provisioning"
+        ]
+      },
       "post": {
         "operationId": "PlatformSchoolController_provisionSchool",
         "parameters": [],

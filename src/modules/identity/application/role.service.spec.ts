@@ -636,4 +636,29 @@ describe("RoleService", () => {
       });
     });
   });
+
+  describe("getEnabledSchoolFeatures()", () => {
+    it("should return only enabled feature keys from DB on cache miss and return [] when none exist", async () => {
+      mockPrisma.schoolFeature = {
+        findMany: jest
+          .fn()
+          .mockResolvedValueOnce([
+            { featureKey: "biometric_attendance" },
+            { featureKey: "transport_gps" },
+          ])
+          .mockResolvedValueOnce([]),
+      };
+
+      const res1 = await service.getEnabledSchoolFeatures(schoolId);
+      expect(res1).toEqual({ enabledFeatures: ["biometric_attendance", "transport_gps"] });
+      expect(mockPrisma.schoolFeature.findMany).toHaveBeenCalledWith({
+        where: { schoolId, isEnabled: true },
+        select: { featureKey: true },
+        orderBy: { featureKey: "asc" },
+      });
+
+      const res2 = await service.getEnabledSchoolFeatures(schoolId);
+      expect(res2).toEqual({ enabledFeatures: [] });
+    });
+  });
 });
