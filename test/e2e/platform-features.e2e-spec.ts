@@ -892,20 +892,20 @@ describe("Phase 13b-2b: Feature Flags, Subscription Plans & AuditInterceptor E2E
           roleId: limitedRoleId,
         },
       });
-      const limitedSess = await tokenService.createAccessToken({
-        userId: limitedUserId,
-        schoolId: SYSTEM_TENANT_ID,
-        scope: "platform",
-      });
+      const limitedSessionId = uuidv7();
       await prisma.session.create({
         data: {
-          id: limitedSess.sessionId,
+          id: limitedSessionId,
           schoolId: SYSTEM_TENANT_ID,
           userId: limitedUserId,
           tokenHash: tokenService.hashToken(`lim-${Date.now()}`),
           familyId: uuidv7(),
           expiresAt: new Date(Date.now() + 3600000),
         },
+      });
+      const limitedSess = await tokenService.createPlatformAccessToken({
+        userId: limitedUserId,
+        sessionId: limitedSessionId,
       });
       await request(app.getHttpServer())
         .get("/api/v1/platform/schools")
@@ -1008,6 +1008,7 @@ describe("Phase 13b-2b: Feature Flags, Subscription Plans & AuditInterceptor E2E
       const teacherSess = await tokenService.createAccessToken({
         userId: teacherId,
         schoolId: schoolAId,
+        sessionId: uuidv7(),
       });
 
       const res = await request(app.getHttpServer())
@@ -1056,6 +1057,7 @@ describe("Phase 13b-2b: Feature Flags, Subscription Plans & AuditInterceptor E2E
       const unenrolledSess = await tokenService.createAccessToken({
         userId: unenrolledPrincipalId,
         schoolId: schoolAId,
+        sessionId: uuidv7(),
       });
       const twoFaRes = await request(app.getHttpServer())
         .get("/api/v1/identity/features/enabled")
