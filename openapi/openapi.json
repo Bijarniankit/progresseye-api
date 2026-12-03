@@ -904,6 +904,33 @@
         ]
       }
     },
+    "/api/v1/identity/features/enabled": {
+      "get": {
+        "operationId": "RoleController_getEnabledSchoolFeatures",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "Enabled feature keys",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnabledFeaturesResponseDto"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "List enabled feature keys for the current school tenant",
+        "tags": [
+          "Identity & Roles"
+        ]
+      }
+    },
     "/api/v1/identity/permissions": {
       "get": {
         "operationId": "RoleController_listPermissions",
@@ -1278,6 +1305,24 @@
       }
     },
     "/api/v1/platform/schools": {
+      "get": {
+        "operationId": "PlatformSchoolController_listSchools",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "Paginated active school list"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "List active provisioned school tenants (paginated)",
+        "tags": [
+          "Platform School Provisioning"
+        ]
+      },
       "post": {
         "operationId": "PlatformSchoolController_provisionSchool",
         "parameters": [],
@@ -2084,6 +2129,20 @@
           "schoolSlug",
           "email",
           "phoneNumber"
+        ]
+      },
+      "EnabledFeaturesResponseDto": {
+        "type": "object",
+        "properties": {
+          "enabledFeatures": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "enabledFeatures"
         ]
       },
       "Function": {

@@ -2,6 +2,7 @@ import fastifyCookie from "@fastify/cookie";
 import { Controller, Get, HttpCode, HttpStatus, Post, UseGuards } from "@nestjs/common";
 import { FastifyAdapter, type NestFastifyApplication } from "@nestjs/platform-fastify";
 import { Test, type TestingModule } from "@nestjs/testing";
+import { PrismaClient } from "@prisma/client";
 import * as argon2 from "argon2";
 import { Logger } from "nestjs-pino";
 import request from "supertest";
@@ -149,9 +150,41 @@ describe("Phase 13b-2b: Feature Flags, Subscription Plans & AuditInterceptor E2E
         },
       });
 
-      const platRole = await prisma.role.findFirst({
+      await roleService.seedGlobalPermissions();
+      let platRole = await prisma.role.findFirst({
         where: { schoolId: SYSTEM_TENANT_ID, slug: "platform_admin" },
       });
+      if (!platRole) {
+        platRole = await prisma.role.create({
+          data: {
+            schoolId: SYSTEM_TENANT_ID,
+            name: "Platform Administrator",
+            slug: "platform_admin",
+            description: "Global platform root administrator",
+            isSystem: true,
+          },
+        });
+      }
+      const platformPerms = await prisma.permission.findMany({
+        where: { module: "platform" },
+      });
+      for (const p of platformPerms) {
+        await prisma.rolePermission.upsert({
+          where: {
+            schoolId_roleId_permissionId: {
+              schoolId: SYSTEM_TENANT_ID,
+              roleId: platRole.id,
+              permissionId: p.id,
+            },
+          },
+          update: {},
+          create: {
+            schoolId: SYSTEM_TENANT_ID,
+            roleId: platRole.id,
+            permissionId: p.id,
+          },
+        });
+      }
       const existingAdmin = await prisma.user.findFirst({
         where: { schoolId: SYSTEM_TENANT_ID, email: "superadmin-13b2b@progresseye.internal" },
       });
@@ -784,6 +817,390 @@ describe("Phase 13b-2b: Feature Flags, Subscription Plans & AuditInterceptor E2E
       const missingActions = expectedActions.filter((a) => !actions.includes(a));
       expect(missingActions).toEqual([]);
       expect(rotatedRefresh).toBeTruthy();
+    });
+  });
+
+  describe("Phase 14-0a: Enabled Features & Platform Schools List E2E", () => {
+    it("GET /api/v1/platform/schools: proves bootstrapped platform_admin DB grant (200), denies role without platform.school.read (403) and tenant principal (403)", async () => {
+      if (!dbAvailable) {
+        if (process.env.CI) throw new Error("Database is required in CI");
+        return;
+      }
+
+      // 1. Bootstrap a fresh platform_admin user and complete real login + 2FA setup/enable
+      const bootAdminId = uuidv7();
+      const bootEmail = `boot-admin-${Date.now().toString().slice(-5)}@progresseye.internal`;
+      const bootPass = "BootAdminPass123!";
+      const bootHash = await argon2.hash(bootPass);
+      const platAdminRole = await prisma.role.findFirst({
+        where: { schoolId: SYSTEM_TENANT_ID, slug: "platform_admin" },
+      });
+      await prisma.user.create({
+        data: {
+          id: bootAdminId,
+          schoolId: SYSTEM_TENANT_ID,
+          email: bootEmail,
+          passwordHash: bootHash,
+          firstName: "Boot",
+          lastName: "Admin",
+          isActive: true,
+          isTwoFactorEnabled: false,
+        },
+      });
+      await prisma.userRole.create({
+        data: {
+          schoolId: SYSTEM_TENANT_ID,
+          userId: bootAdminId,
+          roleId: platAdminRole!.id,
+        },
+      });
+
+      const loginRes = await request(app.getHttpServer())
+        .post("/api/v1/platform/auth/login")
+        .set("X-Forwarded-For", "198.51.100.230")
+        .send({ email: bootEmail, password: bootPass })
+        .expect(200);
+      expect(loginRes.body.scope).toBe("platform_2fa_setup_pending");
+
+      const setupRes = await request(app.getHttpServer())
+        .post("/api/v1/platform/auth/2fa/setup")
+        .set("Authorization", `Bearer ${loginRes.body.temporaryToken}`)
+        .set("X-Forwarded-For", "198.51.100.231")
+        .send({})
+        .expect(200);
+
+      const enableRes = await request(app.getHttpServer())
+        .post("/api/v1/platform/auth/2fa/enable")
+        .set("Authorization", `Bearer ${loginRes.body.temporaryToken}`)
+        .set("X-Forwarded-For", "198.51.100.232")
+        .send({
+          code: totpService.generateCode(setupRes.body.secret),
+        })
+        .expect(200);
+      const bootAccessToken = enableRes.body.accessToken as string;
+
+      // Bootstrapped platform_admin gets 200 (proves DB role_permissions grant)
+      await request(app.getHttpServer())
+        .get("/api/v1/platform/schools")
+        .set("Authorization", `Bearer ${bootAccessToken}`)
+        .expect(200);
+
+      // 2. Negative control: system-tenant role without platform.school.read -> 403
+      const limitedRoleId = uuidv7();
+      const limitedUserId = uuidv7();
+      const planManagePerm = await prisma.permission.findFirst({
+        where: { code: "platform.plan.manage" },
+      });
+      await prisma.role.create({
+        data: {
+          id: limitedRoleId,
+          schoolId: SYSTEM_TENANT_ID,
+          name: "Platform Plan Viewer",
+          slug: `plat-limited-${Date.now().toString().slice(-4)}`,
+          isSystem: false,
+        },
+      });
+      await prisma.rolePermission.create({
+        data: {
+          schoolId: SYSTEM_TENANT_ID,
+          roleId: limitedRoleId,
+          permissionId: planManagePerm!.id,
+        },
+      });
+      await prisma.user.create({
+        data: {
+          id: limitedUserId,
+          schoolId: SYSTEM_TENANT_ID,
+          email: `limited-plat-${Date.now().toString().slice(-4)}@progresseye.internal`,
+          passwordHash: bootHash,
+          firstName: "Limited",
+          lastName: "Platform",
+          isActive: true,
+          isTwoFactorEnabled: true,
+        },
+      });
+      await prisma.userRole.create({
+        data: {
+          schoolId: SYSTEM_TENANT_ID,
+          userId: limitedUserId,
+          roleId: limitedRoleId,
+        },
+      });
+      const limitedSessionId = uuidv7();
+      await prisma.session.create({
+        data: {
+          id: limitedSessionId,
+          schoolId: SYSTEM_TENANT_ID,
+          userId: limitedUserId,
+          tokenHash: tokenService.hashToken(`lim-${Date.now()}`),
+          familyId: uuidv7(),
+          expiresAt: new Date(Date.now() + 3600000),
+        },
+      });
+      const limitedSess = await tokenService.createPlatformAccessToken({
+        userId: limitedUserId,
+        sessionId: limitedSessionId,
+      });
+      await request(app.getHttpServer())
+        .get("/api/v1/platform/schools")
+        .set("Authorization", `Bearer ${limitedSess.token}`)
+        .expect(403);
+
+      // 3. Negative control: tenant principal -> 403, unauthenticated -> 401
+      await request(app.getHttpServer())
+        .get("/api/v1/platform/schools")
+        .set("Authorization", `Bearer ${principalAToken}`)
+        .expect(403);
+      await request(app.getHttpServer()).get("/api/v1/platform/schools").expect(401);
+    });
+
+    it("GET /api/v1/platform/schools: lists multiple tenants deterministically, handles NULL plan, excludes SYSTEM_TENANT_ID (positive control), escapes LIKE wildcards, and paginates without gaps or duplicates", async () => {
+      if (!dbAvailable) {
+        if (process.env.CI) throw new Error("Database is required in CI");
+        return;
+      }
+
+      // Positive control: SYSTEM_TENANT_ID exists in schools table
+      const sysRow = await prisma.school.findUnique({ where: { id: SYSTEM_TENANT_ID } });
+      expect(sysRow).not.toBeNull();
+
+      // Ensure at least 3 tenant schools exist for multi-page pagination
+      const extraSlug = `list-extra-${Date.now().toString().slice(-5)}`;
+      await request(app.getHttpServer())
+        .post("/api/v1/platform/schools")
+        .set("Authorization", `Bearer ${platformAdminToken}`)
+        .send({ name: "List Extra Academy", slug: extraSlug, planSlug: "enterprise" })
+        .expect(201);
+
+      const page1 = await request(app.getHttpServer())
+        .get("/api/v1/platform/schools?page=1&limit=2")
+        .set("Authorization", `Bearer ${platformAdminToken}`)
+        .expect(200);
+      const page2 = await request(app.getHttpServer())
+        .get("/api/v1/platform/schools?page=2&limit=2")
+        .set("Authorization", `Bearer ${platformAdminToken}`)
+        .expect(200);
+
+      expect(page1.body.items).toHaveLength(2);
+      expect(page1.body.total).toBeGreaterThanOrEqual(3);
+      expect(page2.body.items.length).toBeGreaterThanOrEqual(1);
+
+      const combinedIds = [
+        ...page1.body.items.map((s: any) => s.id),
+        ...page2.body.items.map((s: any) => s.id),
+      ];
+      expect(new Set(combinedIds).size).toBe(combinedIds.length);
+      expect(combinedIds).not.toContain(SYSTEM_TENANT_ID);
+
+      // Verify NULL plan handled cleanly on schoolA (which has no subscription_plan_id)
+      const searchNullPlan = await request(app.getHttpServer())
+        .get(`/api/v1/platform/schools?search=${schoolSlug}`)
+        .set("Authorization", `Bearer ${platformAdminToken}`)
+        .expect(200);
+      expect(searchNullPlan.body.items).toHaveLength(1);
+      expect(searchNullPlan.body.items[0].plan).toBeNull();
+
+      // Verify escaped LIKE wildcards (%, _) do not match arbitrary schools
+      const pctRes = await request(app.getHttpServer())
+        .get("/api/v1/platform/schools?search=%25")
+        .set("Authorization", `Bearer ${platformAdminToken}`)
+        .expect(200);
+      expect(pctRes.body.items).toHaveLength(0);
+
+      const underscoreRes = await request(app.getHttpServer())
+        .get("/api/v1/platform/schools?search=_")
+        .set("Authorization", `Bearer ${platformAdminToken}`)
+        .expect(200);
+      expect(underscoreRes.body.items).toHaveLength(0);
+
+      // Positive control: a school whose name literally contains % and _ IS matched when searching % or _
+      const literalSchoolId = uuidv7();
+      const literalSlug = `literal-pct-${Date.now().toString().slice(-5)}`;
+      await prisma.school.create({
+        data: {
+          id: literalSchoolId,
+          name: "100% Alpha_Beta School",
+          slug: literalSlug,
+          isActive: true,
+        },
+      });
+
+      const pctMatchRes = await request(app.getHttpServer())
+        .get("/api/v1/platform/schools?search=%25")
+        .set("Authorization", `Bearer ${platformAdminToken}`)
+        .expect(200);
+      expect(pctMatchRes.body.items).toHaveLength(1);
+      expect(pctMatchRes.body.items[0].id).toBe(literalSchoolId);
+
+      const underscoreMatchRes = await request(app.getHttpServer())
+        .get("/api/v1/platform/schools?search=_")
+        .set("Authorization", `Bearer ${platformAdminToken}`)
+        .expect(200);
+      expect(underscoreMatchRes.body.items).toHaveLength(1);
+      expect(underscoreMatchRes.body.items[0].id).toBe(literalSchoolId);
+
+      // Inactive school (is_active = false): hidden under schools_tenant_isolation (active schools only; BACKLOG 30)
+      const inactiveSchoolId = uuidv7();
+      const inactiveSlug = `inactive-school-${Date.now().toString().slice(-5)}`;
+      await prisma.school.create({
+        data: {
+          id: inactiveSchoolId,
+          name: "Suspended Inactive School",
+          slug: inactiveSlug,
+          isActive: false,
+        },
+      });
+      const inactiveSearchRes = await request(app.getHttpServer())
+        .get(`/api/v1/platform/schools?search=${inactiveSlug}`)
+        .set("Authorization", `Bearer ${platformAdminToken}`)
+        .expect(200);
+      expect(inactiveSearchRes.body.items).toHaveLength(0);
+    });
+
+    it("GET /api/v1/identity/features/enabled: accessible to teacher (no tenancy.school.read), returns keys only, serves stale cache within 15m TTL until evicted, and enforces 2FA for un-enrolled principal", async () => {
+      if (!dbAvailable) {
+        if (process.env.CI) throw new Error("Database is required in CI");
+        return;
+      }
+
+      // 1. Non-admin teacher (without tenancy.school.read) can read enabled feature keys
+      const teacherRole = await prisma.role.findFirst({
+        where: { schoolId: schoolAId, slug: "teacher" },
+      });
+      const teacherId = uuidv7();
+      await prisma.user.create({
+        data: {
+          id: teacherId,
+          schoolId: schoolAId,
+          email: `feat-teacher-${Date.now().toString().slice(-4)}@alpha.test`,
+          passwordHash: await argon2.hash("TeacherPass123!"),
+          firstName: "Feat",
+          lastName: "Teacher",
+          isActive: true,
+        },
+      });
+      await prisma.userRole.create({
+        data: { schoolId: schoolAId, userId: teacherId, roleId: teacherRole!.id },
+      });
+      const teacherSess = await tokenService.createAccessToken({
+        userId: teacherId,
+        schoolId: schoolAId,
+        sessionId: uuidv7(),
+      });
+
+      const res = await request(app.getHttpServer())
+        .get("/api/v1/identity/features/enabled")
+        .set("Authorization", `Bearer ${teacherSess.token}`)
+        .expect(200);
+      expect(res.body.enabledFeatures).toEqual(["biometric_attendance"]);
+      expect(JSON.stringify(res.body)).not.toContain("hikvision");
+
+      // 2. Stale-cache scenario (15-minute TTL bound; BACKLOG 29 applies)
+      await featureCacheService.set(schoolAId, ["hostel_management"]);
+      const staleRes = await request(app.getHttpServer())
+        .get("/api/v1/identity/features/enabled")
+        .set("Authorization", `Bearer ${teacherSess.token}`)
+        .expect(200);
+      expect(staleRes.body.enabledFeatures).toEqual(["hostel_management"]);
+
+      // Evict cache via toggleFeature -> reflects true DB state again
+      await featureCacheService.evictSchoolFeatures(schoolAId);
+      const freshRes = await request(app.getHttpServer())
+        .get("/api/v1/identity/features/enabled")
+        .set("Authorization", `Bearer ${teacherSess.token}`)
+        .expect(200);
+      expect(freshRes.body.enabledFeatures).toEqual(["biometric_attendance"]);
+
+      // 3. Un-enrolled principal (isTwoFactorEnabled: false) is blocked by PoliciesGuard 2FA enforcement (403)
+      const principalRole = await prisma.role.findFirst({
+        where: { schoolId: schoolAId, slug: "principal" },
+      });
+      const unenrolledPrincipalId = uuidv7();
+      await prisma.user.create({
+        data: {
+          id: unenrolledPrincipalId,
+          schoolId: schoolAId,
+          email: `unenrolled-prin-${Date.now().toString().slice(-4)}@alpha.test`,
+          passwordHash: await argon2.hash("PrinPass123!"),
+          firstName: "Unenrolled",
+          lastName: "Principal",
+          isActive: true,
+          isTwoFactorEnabled: false,
+        },
+      });
+      await prisma.userRole.create({
+        data: { schoolId: schoolAId, userId: unenrolledPrincipalId, roleId: principalRole!.id },
+      });
+      const unenrolledSess = await tokenService.createAccessToken({
+        userId: unenrolledPrincipalId,
+        schoolId: schoolAId,
+        sessionId: uuidv7(),
+      });
+      const twoFaRes = await request(app.getHttpServer())
+        .get("/api/v1/identity/features/enabled")
+        .set("Authorization", `Bearer ${unenrolledSess.token}`)
+        .expect(403);
+      expect(JSON.stringify(twoFaRes.body)).toContain("Two-factor");
+    });
+
+    it("progresseye_app RLS on schools: set_config('app.current_school_id','') exposes active schools, hides inactive schools, and nil-UUID/isolated context returns 0 rows", async () => {
+      if (!dbAvailable) {
+        if (process.env.CI) throw new Error("Database is required in CI");
+        return;
+      }
+
+      const dbUrlStr = process.env.DATABASE_URL ?? "postgresql://postgres@localhost:5432/test_db";
+      const urlObj = new URL(dbUrlStr);
+      const appSecret = process.env.APP_ROLE_SECRET ?? "";
+      const appAuth = appSecret ? `:${encodeURIComponent(appSecret)}` : "";
+      const appDbUrl = `postgresql://progresseye_app${appAuth}@${urlObj.hostname}:${urlObj.port || "5432"}${urlObj.pathname}`;
+
+      const appPrisma = new PrismaClient({ datasources: { db: { url: appDbUrl } } });
+      await appPrisma.$connect();
+
+      const rlsActiveId = uuidv7();
+      const rlsInactiveId = uuidv7();
+      await prisma.school.create({
+        data: {
+          id: rlsActiveId,
+          name: "RLS Active Probe",
+          slug: `rls-active-${Date.now().toString().slice(-5)}`,
+          isActive: true,
+        },
+      });
+      await prisma.school.create({
+        data: {
+          id: rlsInactiveId,
+          name: "RLS Inactive Probe",
+          slug: `rls-inactive-${Date.now().toString().slice(-5)}`,
+          isActive: false,
+        },
+      });
+
+      try {
+        // 1. set_config('app.current_school_id', '', true) -> active schools visible, inactive school hidden
+        await appPrisma.$transaction(async (tx) => {
+          await tx.$executeRaw`SELECT set_config('app.current_school_id', '', true);`;
+          const visible = await tx.school.findMany({
+            where: { id: { in: [rlsActiveId, rlsInactiveId] } },
+            select: { id: true, isActive: true },
+          });
+          expect(visible.map((s) => s.id)).toEqual([rlsActiveId]);
+          expect(visible[0]?.isActive).toBe(true);
+        });
+
+        // 2. Unset/isolated tenant context (nil UUID) -> 0 rows returned
+        await appPrisma.$transaction(async (tx) => {
+          await tx.$executeRaw`SELECT set_config('app.current_school_id', '00000000-0000-0000-0000-000000000000', true);`;
+          const noneVisible = await tx.school.findMany({
+            where: { id: { in: [rlsActiveId, rlsInactiveId] } },
+            select: { id: true },
+          });
+          expect(noneVisible).toHaveLength(0);
+        });
+      } finally {
+        await appPrisma.$disconnect();
+      }
     });
   });
 });

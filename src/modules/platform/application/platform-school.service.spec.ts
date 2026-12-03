@@ -283,4 +283,62 @@ describe("PlatformSchoolService", () => {
       );
     });
   });
+
+  describe("listSchools()", () => {
+    it("should exclude SYSTEM_TENANT_ID, handle null plans, order deterministically, and paginate", async () => {
+      const createdAt = new Date("2026-11-30T00:00:00.000Z");
+      mockPrisma.school.findMany = jest.fn().mockResolvedValue([
+        {
+          id: "school-1",
+          name: "Alpha Academy",
+          slug: "alpha-academy",
+          isActive: true,
+          createdAt,
+          subscriptionPlan: { slug: "growth", name: "Growth Plan" },
+        },
+        {
+          id: "school-2",
+          name: "Beta High",
+          slug: "beta-high",
+          isActive: true,
+          createdAt,
+          subscriptionPlan: null,
+        },
+      ]);
+      mockPrisma.school.count = jest.fn().mockResolvedValue(5);
+
+      const res = await service.listSchools({ page: 2, limit: 2 });
+
+      expect(res).toEqual({
+        items: [
+          {
+            id: "school-1",
+            name: "Alpha Academy",
+            slug: "alpha-academy",
+            plan: { slug: "growth", name: "Growth Plan" },
+            isActive: true,
+            createdAt,
+          },
+          {
+            id: "school-2",
+            name: "Beta High",
+            slug: "beta-high",
+            plan: null,
+            isActive: true,
+            createdAt,
+          },
+        ],
+        total: 5,
+        page: 2,
+        limit: 2,
+      });
+      expect(mockPrisma.school.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          orderBy: [{ createdAt: "desc" }, { id: "asc" }],
+          skip: 2,
+          take: 2,
+        }),
+      );
+    });
+  });
 });

@@ -19,7 +19,11 @@ import { TokenService } from "../../identity/domain/token.service";
 import { AuthEmailNotificationService } from "../../identity/infra/auth-email-notification.service";
 import { FeatureCacheService } from "../domain/feature-cache.service";
 import { isValidFeatureKey, type ToggleFeatureDto } from "../domain/feature-catalog";
-import type { CreatePrincipalInviteDto, CreateSchoolDto } from "../dto/platform-school.dto";
+import type {
+  CreatePrincipalInviteDto,
+  CreateSchoolDto,
+  ListSchoolsQueryDto,
+} from "../dto/platform-school.dto";
 import { PlatformAuditService } from "./platform-audit.service";
 
 @Injectable()
@@ -419,5 +423,122 @@ export class PlatformSchoolService {
         );
       },
     );
+  }
+
+  /**
+   * Lists provisioned school tenants across tenants (paginated) as progresseye_app.
+   * Clears app.current_school_id inside the transaction so schools_tenant_isolation
+   * exposes active schools under FORCE RLS while excluding SYSTEM_TENANT_ID.
+   */
+  async listSchools(query: ListSchoolsQueryDto) {
+    const page = query.page ?? 1;
+    const limit = query.limit ?? 20;
+    const skip = (page - 1) * limit;
+    const search = query.search?.trim();
+
+    return this.prisma.$transaction(async (tx) => {
+      await tx.$executeRaw`SELECT set_config('app.current_school_id', '', true)`;
+
+      if (search) {
+        const escaped = search.replace(/[\\%_]/g, "\\$&");
+        const likePattern = `%${escaped}%`;
+
+        const rows = await tx.$queryRaw<
+          Array<{
+            id: string;
+            name: string;
+            slug: string;
+            is_active: boolean;
+            created_at: Date;
+            plan_slug: string | null;
+            plan_name: string | null;
+          }>
+        >`
+          SELECT
+            s.id,
+            s.name,
+            s.slug,
+            s.is_active,
+            s.created_at,
+            sp.slug AS plan_slug,
+            sp.name AS plan_name
+          FROM schools s
+          LEFT JOIN subscription_plans sp ON sp.id = s.subscription_plan_id
+          WHERE s.id <> ${SYSTEM_TENANT_ID}::uuid
+            AND s.deleted_at IS NULL
+            AND s.is_active = true
+            AND (s.name ILIKE ${likePattern} ESCAPE '\\' OR s.slug ILIKE ${likePattern} ESCAPE '\\')
+          ORDER BY s.created_at DESC, s.id ASC
+          LIMIT ${limit} OFFSET ${skip}
+        `;
+
+        const countRows = await tx.$queryRaw<Array<{ total: bigint }>>`
+          SELECT COUNT(*)::bigint AS total
+          FROM schools s
+          WHERE s.id <> ${SYSTEM_TENANT_ID}::uuid
+            AND s.deleted_at IS NULL
+            AND s.is_active = true
+            AND (s.name ILIKE ${likePattern} ESCAPE '\\' OR s.slug ILIKE ${likePattern} ESCAPE '\\')
+        `;
+
+        return {
+          items: rows.map((row) => ({
+            id: row.id,
+            name: row.name,
+            slug: row.slug,
+            plan:
+              row.plan_slug && row.plan_name ? { slug: row.plan_slug, name: row.plan_name } : null,
+            isActive: row.is_active,
+            createdAt: row.created_at,
+          })),
+          total: Number(countRows[0]?.total ?? 0),
+          page,
+          limit,
+        };
+      }
+
+      const where: Prisma.SchoolWhereInput = {
+        id: { not: SYSTEM_TENANT_ID },
+        deletedAt: null,
+        isActive: true,
+      };
+
+      const [rows, total] = await Promise.all([
+        tx.school.findMany({
+          where,
+          orderBy: [{ createdAt: "desc" }, { id: "asc" }],
+          skip,
+          take: limit,
+          select: {
+            id: true,
+            name: true,
+            slug: true,
+            isActive: true,
+            createdAt: true,
+            subscriptionPlan: {
+              select: {
+                slug: true,
+                name: true,
+              },
+            },
+          },
+        }),
+        tx.school.count({ where }),
+      ]);
+
+      return {
+        items: rows.map((row) => ({
+          id: row.id,
+          name: row.name,
+          slug: row.slug,
+          plan: row.subscriptionPlan ?? null,
+          isActive: row.isActive,
+          createdAt: row.createdAt,
+        })),
+        total,
+        page,
+        limit,
+      };
+    });
   }
 }

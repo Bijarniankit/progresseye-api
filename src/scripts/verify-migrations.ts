@@ -38,6 +38,40 @@ async function main() {
     SELECT tablename FROM pg_tables WHERE schemaname = 'public' ORDER BY tablename;
   `;
   console.log(`Verified ${emptyTables.length} tables deployed in empty database.`);
+
+  // Run the real bootstrap path on the fresh empty database and verify platform_admin grants
+  execSync("pnpm exec ts-node scripts/bootstrap-platform-admin.ts", {
+    env: {
+      ...process.env,
+      DATABASE_URL: `${dbUrlBase}/test_ci_empty`,
+      DIRECT_URL: `${dbUrlBase}/test_ci_empty`,
+      NODE_ENV: "development",
+      ENABLE_PLATFORM_BOOTSTRAP: "true",
+      PLATFORM_BOOTSTRAP_SECRET: "ci_verify_migrations_bootstrap_secret_32chars",
+      PLATFORM_ADMIN_EMAIL: "verify-bootstrap@progresseye.internal",
+    },
+    encoding: "utf8",
+  });
+
+  const platformAdminGrants: Array<{ role_slug: string; permission_code: string }> =
+    await emptyPrisma.$queryRaw`
+      SELECT r.slug AS role_slug, p.code AS permission_code
+      FROM role_permissions rp
+      JOIN roles r ON r.id = rp.role_id
+      JOIN permissions p ON p.id = rp.permission_id
+      WHERE rp.school_id = '00000000-0000-0000-0000-000000000001'::uuid
+        AND r.slug = 'platform_admin'
+      ORDER BY p.code ASC;
+    `;
+  console.log(
+    "Verified fresh-DB + bootstrap platform_admin role_permissions:",
+    JSON.stringify(platformAdminGrants),
+  );
+  if (!platformAdminGrants.some((g) => g.permission_code === "platform.school.read")) {
+    throw new Error(
+      "Fresh migrations + bootstrap failed to grant platform.school.read to platform_admin!",
+    );
+  }
   await emptyPrisma.$disconnect();
 
   console.log("\n=== 2. Testing Migration Deploy from Main Schema Upgrade ===");

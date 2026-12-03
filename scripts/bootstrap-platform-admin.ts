@@ -4,6 +4,34 @@ import * as argon2 from "argon2";
 
 const SYSTEM_TENANT_ID = "00000000-0000-0000-0000-000000000001";
 
+const PLATFORM_PERMISSIONS = [
+  {
+    code: "platform.school.create",
+    module: "platform",
+    description: "Provision a new school tenant",
+  },
+  {
+    code: "platform.school.read",
+    module: "platform",
+    description: "View platform-wide school tenant records",
+  },
+  {
+    code: "platform.school.update",
+    module: "platform",
+    description: "Update platform-wide school settings",
+  },
+  {
+    code: "platform.plan.manage",
+    module: "platform",
+    description: "Manage platform subscription plans",
+  },
+  {
+    code: "platform.invite.create",
+    module: "platform",
+    description: "Create and dispatch principal onboarding invites for tenant schools",
+  },
+] as const;
+
 async function main() {
   const isProduction =
     process.env.NODE_ENV === "production" || process.env.APP_ENV === "production";
@@ -98,6 +126,34 @@ async function main() {
           roleId: platformAdminRole.id,
         },
       });
+
+      // Ensure all canonical platform.* permissions exist in permissions and are granted to platform_admin
+      for (const permDef of PLATFORM_PERMISSIONS) {
+        const perm = await tx.permission.upsert({
+          where: { code: permDef.code },
+          update: { module: permDef.module, description: permDef.description },
+          create: {
+            code: permDef.code,
+            module: permDef.module,
+            description: permDef.description,
+          },
+        });
+        await tx.rolePermission.upsert({
+          where: {
+            schoolId_roleId_permissionId: {
+              schoolId: SYSTEM_TENANT_ID,
+              roleId: platformAdminRole.id,
+              permissionId: perm.id,
+            },
+          },
+          update: {},
+          create: {
+            schoolId: SYSTEM_TENANT_ID,
+            roleId: platformAdminRole.id,
+            permissionId: perm.id,
+          },
+        });
+      }
 
       // Write audit log entry (raw execute without RETURNING)
       await tx.$executeRaw`

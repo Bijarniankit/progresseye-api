@@ -3,11 +3,13 @@ import {
   ForbiddenException,
   Injectable,
   NotFoundException,
+  Optional,
 } from "@nestjs/common";
 import type { Prisma } from "@prisma/client";
 import { hmacHash } from "../../../common/utils/sanitization";
 import { AppConfigService } from "../../../config/config.service";
 import { PrismaService } from "../../../infra/prisma/prisma.service";
+import { FeatureCacheService } from "../../platform/domain/feature-cache.service";
 import { FEATURE_CATALOG } from "../../platform/domain/feature-catalog";
 import { PermissionCacheService } from "../domain/permission-cache.service";
 import {
@@ -37,6 +39,7 @@ export class RoleService {
     private readonly authEmailNotificationService: AuthEmailNotificationService,
     private readonly sessionRepository: SessionRepository,
     private readonly config: AppConfigService,
+    @Optional() private readonly featureCache?: FeatureCacheService,
   ) {
     this.hmacSecret = this.config.get("AUTH_LOG_HMAC_SECRET");
   }
@@ -1048,5 +1051,28 @@ export class RoleService {
         };
       });
     });
+  }
+
+  /**
+   * Lists only the enabled feature keys for the authenticated school tenant.
+   * Uses FeatureCacheService (15-minute TTL staleness bound; BACKLOG 29 applies) with RLS DB fallback.
+   */
+  async getEnabledSchoolFeatures(schoolId: string): Promise<{ enabledFeatures: string[] }> {
+    const cached = await this.featureCache?.get(schoolId);
+    if (cached !== null && cached !== undefined) {
+      return { enabledFeatures: cached };
+    }
+
+    const enabledFeatures = await this.prisma.withTenant(schoolId, async (tx) => {
+      const rows = await tx.schoolFeature.findMany({
+        where: { schoolId, isEnabled: true },
+        select: { featureKey: true },
+        orderBy: { featureKey: "asc" },
+      });
+      return rows.map((r) => r.featureKey);
+    });
+
+    await this.featureCache?.set(schoolId, enabledFeatures);
+    return { enabledFeatures };
   }
 }
