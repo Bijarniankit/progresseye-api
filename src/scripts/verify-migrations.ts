@@ -39,6 +39,20 @@ async function main() {
   `;
   console.log(`Verified ${emptyTables.length} tables deployed in empty database.`);
 
+  // Run the real bootstrap path on the fresh empty database and verify platform_admin grants
+  execSync("pnpm exec ts-node scripts/bootstrap-platform-admin.ts", {
+    env: {
+      ...process.env,
+      DATABASE_URL: `${dbUrlBase}/test_ci_empty`,
+      DIRECT_URL: `${dbUrlBase}/test_ci_empty`,
+      NODE_ENV: "development",
+      ENABLE_PLATFORM_BOOTSTRAP: "true",
+      PLATFORM_BOOTSTRAP_SECRET: "ci_verify_migrations_bootstrap_secret_32chars",
+      PLATFORM_ADMIN_EMAIL: "verify-bootstrap@progresseye.internal",
+    },
+    encoding: "utf8",
+  });
+
   const platformAdminGrants: Array<{ role_slug: string; permission_code: string }> =
     await emptyPrisma.$queryRaw`
       SELECT r.slug AS role_slug, p.code AS permission_code
@@ -50,11 +64,13 @@ async function main() {
       ORDER BY p.code ASC;
     `;
   console.log(
-    "Verified fresh-DB platform_admin role_permissions:",
+    "Verified fresh-DB + bootstrap platform_admin role_permissions:",
     JSON.stringify(platformAdminGrants),
   );
   if (!platformAdminGrants.some((g) => g.permission_code === "platform.school.read")) {
-    throw new Error("Fresh migrations failed to grant platform.school.read to platform_admin!");
+    throw new Error(
+      "Fresh migrations + bootstrap failed to grant platform.school.read to platform_admin!",
+    );
   }
   await emptyPrisma.$disconnect();
 
