@@ -466,6 +466,7 @@ export class PlatformSchoolService {
           LEFT JOIN subscription_plans sp ON sp.id = s.subscription_plan_id
           WHERE s.id <> ${SYSTEM_TENANT_ID}::uuid
             AND s.deleted_at IS NULL
+            AND s.is_active = true
             AND (s.name ILIKE ${likePattern} ESCAPE '\\' OR s.slug ILIKE ${likePattern} ESCAPE '\\')
           ORDER BY s.created_at DESC, s.id ASC
           LIMIT ${limit} OFFSET ${skip}
@@ -476,6 +477,7 @@ export class PlatformSchoolService {
           FROM schools s
           WHERE s.id <> ${SYSTEM_TENANT_ID}::uuid
             AND s.deleted_at IS NULL
+            AND s.is_active = true
             AND (s.name ILIKE ${likePattern} ESCAPE '\\' OR s.slug ILIKE ${likePattern} ESCAPE '\\')
         `;
 
@@ -498,6 +500,7 @@ export class PlatformSchoolService {
       const where: Prisma.SchoolWhereInput = {
         id: { not: SYSTEM_TENANT_ID },
         deletedAt: null,
+        isActive: true,
       };
 
       const [rows, total] = await Promise.all([
