@@ -38,6 +38,24 @@ async function main() {
     SELECT tablename FROM pg_tables WHERE schemaname = 'public' ORDER BY tablename;
   `;
   console.log(`Verified ${emptyTables.length} tables deployed in empty database.`);
+
+  const platformAdminGrants: Array<{ role_slug: string; permission_code: string }> =
+    await emptyPrisma.$queryRaw`
+      SELECT r.slug AS role_slug, p.code AS permission_code
+      FROM role_permissions rp
+      JOIN roles r ON r.id = rp.role_id
+      JOIN permissions p ON p.id = rp.permission_id
+      WHERE rp.school_id = '00000000-0000-0000-0000-000000000001'::uuid
+        AND r.slug = 'platform_admin'
+      ORDER BY p.code ASC;
+    `;
+  console.log(
+    "Verified fresh-DB platform_admin role_permissions:",
+    JSON.stringify(platformAdminGrants),
+  );
+  if (!platformAdminGrants.some((g) => g.permission_code === "platform.school.read")) {
+    throw new Error("Fresh migrations failed to grant platform.school.read to platform_admin!");
+  }
   await emptyPrisma.$disconnect();
 
   console.log("\n=== 2. Testing Migration Deploy from Main Schema Upgrade ===");

@@ -2,6 +2,7 @@ import fastifyCookie from "@fastify/cookie";
 import { Controller, Get, HttpCode, HttpStatus, Post, UseGuards } from "@nestjs/common";
 import { FastifyAdapter, type NestFastifyApplication } from "@nestjs/platform-fastify";
 import { Test, type TestingModule } from "@nestjs/testing";
+import { PrismaClient } from "@prisma/client";
 import * as argon2 from "argon2";
 import { Logger } from "nestjs-pino";
 import request from "supertest";
@@ -1140,6 +1141,66 @@ describe("Phase 13b-2b: Feature Flags, Subscription Plans & AuditInterceptor E2E
         .set("Authorization", `Bearer ${unenrolledSess.token}`)
         .expect(403);
       expect(JSON.stringify(twoFaRes.body)).toContain("Two-factor");
+    });
+
+    it("progresseye_app RLS on schools: set_config('app.current_school_id','') exposes active schools, hides inactive schools, and nil-UUID/isolated context returns 0 rows", async () => {
+      if (!dbAvailable) {
+        if (process.env.CI) throw new Error("Database is required in CI");
+        return;
+      }
+
+      const dbUrlStr = process.env.DATABASE_URL ?? "postgresql://postgres@localhost:5432/test_db";
+      const urlObj = new URL(dbUrlStr);
+      const appSecret = process.env.APP_ROLE_SECRET ?? "";
+      const appAuth = appSecret ? `:${encodeURIComponent(appSecret)}` : "";
+      const appDbUrl = `postgresql://progresseye_app${appAuth}@${urlObj.hostname}:${urlObj.port || "5432"}${urlObj.pathname}`;
+
+      const appPrisma = new PrismaClient({ datasources: { db: { url: appDbUrl } } });
+      await appPrisma.$connect();
+
+      const rlsActiveId = uuidv7();
+      const rlsInactiveId = uuidv7();
+      await prisma.school.create({
+        data: {
+          id: rlsActiveId,
+          name: "RLS Active Probe",
+          slug: `rls-active-${Date.now().toString().slice(-5)}`,
+          isActive: true,
+        },
+      });
+      await prisma.school.create({
+        data: {
+          id: rlsInactiveId,
+          name: "RLS Inactive Probe",
+          slug: `rls-inactive-${Date.now().toString().slice(-5)}`,
+          isActive: false,
+        },
+      });
+
+      try {
+        // 1. set_config('app.current_school_id', '', true) -> active schools visible, inactive school hidden
+        await appPrisma.$transaction(async (tx) => {
+          await tx.$executeRaw`SELECT set_config('app.current_school_id', '', true);`;
+          const visible = await tx.school.findMany({
+            where: { id: { in: [rlsActiveId, rlsInactiveId] } },
+            select: { id: true, isActive: true },
+          });
+          expect(visible.map((s) => s.id)).toEqual([rlsActiveId]);
+          expect(visible[0]?.isActive).toBe(true);
+        });
+
+        // 2. Unset/isolated tenant context (nil UUID) -> 0 rows returned
+        await appPrisma.$transaction(async (tx) => {
+          await tx.$executeRaw`SELECT set_config('app.current_school_id', '00000000-0000-0000-0000-000000000000', true);`;
+          const noneVisible = await tx.school.findMany({
+            where: { id: { in: [rlsActiveId, rlsInactiveId] } },
+            select: { id: true },
+          });
+          expect(noneVisible).toHaveLength(0);
+        });
+      } finally {
+        await appPrisma.$disconnect();
+      }
     });
   });
 });
