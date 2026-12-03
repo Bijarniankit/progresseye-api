@@ -831,15 +831,16 @@ describe("Phase 13b-2b: Feature Flags, Subscription Plans & AuditInterceptor E2E
 
       const setupRes = await request(app.getHttpServer())
         .post("/api/v1/platform/auth/2fa/setup")
+        .set("Authorization", `Bearer ${loginRes.body.temporaryToken}`)
         .set("X-Forwarded-For", "198.51.100.231")
-        .send({ token: loginRes.body.temporaryToken })
+        .send({})
         .expect(200);
 
       const enableRes = await request(app.getHttpServer())
         .post("/api/v1/platform/auth/2fa/enable")
+        .set("Authorization", `Bearer ${loginRes.body.temporaryToken}`)
         .set("X-Forwarded-For", "198.51.100.232")
         .send({
-          token: loginRes.body.temporaryToken,
           code: totpService.generateCode(setupRes.body.secret),
         })
         .expect(200);

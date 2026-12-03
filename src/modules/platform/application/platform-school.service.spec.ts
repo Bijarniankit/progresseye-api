@@ -307,7 +307,7 @@ describe("PlatformSchoolService", () => {
       ]);
       mockPrisma.school.count = jest.fn().mockResolvedValue(5);
 
-      const res = await service.listSchools({ page: 2, limit: 2, search: "a" });
+      const res = await service.listSchools({ page: 2, limit: 2 });
 
       expect(res).toEqual({
         items: [
