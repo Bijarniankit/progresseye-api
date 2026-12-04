@@ -158,6 +158,36 @@ describe("ProblemExceptionFilter", () => {
     expect(mockReply.send).toHaveBeenLastCalledWith(
       expect.objectContaining({ status: HttpStatus.CONFLICT, code: ErrorCode.CONFLICT }),
     );
+
+    filter.catch(
+      new HttpException("Payload too large", HttpStatus.PAYLOAD_TOO_LARGE),
+      mockHost as unknown as ArgumentsHost,
+    );
+    expect(mockReply.send).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        status: HttpStatus.PAYLOAD_TOO_LARGE,
+        code: ErrorCode.PAYLOAD_TOO_LARGE,
+      }),
+    );
+
+    filter.catch(
+      new HttpException("Service unavailable", HttpStatus.SERVICE_UNAVAILABLE),
+      mockHost as unknown as ArgumentsHost,
+    );
+    expect(mockReply.send).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        status: HttpStatus.SERVICE_UNAVAILABLE,
+        code: ErrorCode.SERVICE_UNAVAILABLE,
+      }),
+    );
+
+    filter.catch(
+      new BadRequestException({ code: ErrorCode.BAD_REQUEST, message: "Malformed request" }),
+      mockHost as unknown as ArgumentsHost,
+    );
+    expect(mockReply.send).toHaveBeenLastCalledWith(
+      expect.objectContaining({ status: HttpStatus.BAD_REQUEST, code: ErrorCode.BAD_REQUEST }),
+    );
   });
 
   it("should set Retry-After header and RATE_LIMIT_EXCEEDED code on 429", () => {

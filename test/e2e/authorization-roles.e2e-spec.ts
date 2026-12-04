@@ -769,7 +769,12 @@ describe("Phase 13a: Authorization & Role Designer E2E Suite", () => {
         .send({
           name: "Escalated Role",
           slug: `escalated-${uuidv7().slice(0, 8)}`,
-          permissionCodes: ["finance.invoice.create", "identity.role.delete"],
+          permissionCodes: [
+            "finance.invoice.create",
+            "finance.invoice.create",
+            "invented.fake.permission",
+            "identity.role.delete",
+          ],
         })
         .expect(403);
 
@@ -778,6 +783,7 @@ describe("Phase 13a: Authorization & Role Designer E2E Suite", () => {
         "finance.invoice.create",
         "identity.role.delete",
       ]);
+      expect(res.body.blockedPermissions).not.toContain("invented.fake.permission");
     });
 
     it("Platform Permission Isolation: tenant admin cannot create role with platform.* permissions", async () => {
@@ -843,6 +849,7 @@ describe("Phase 13a: Authorization & Role Designer E2E Suite", () => {
         });
 
       expect(res.status).toBe(403);
+      expect(res.body.code).toBe("SYSTEM_ROLE_IMMUTABLE");
     });
 
     it("System Role Immutability: built-in system roles cannot be deleted or renamed", async () => {
@@ -944,6 +951,7 @@ describe("Phase 13a: Authorization & Role Designer E2E Suite", () => {
         });
 
       expect(secondUnassign.status).toBe(400);
+      expect(secondUnassign.body.code).toBe("CANNOT_REMOVE_LAST_ADMIN");
       expect(secondUnassign.body.detail ?? secondUnassign.body.message).toMatch(
         /CANNOT_REMOVE_LAST_ADMIN/,
       );
@@ -1001,6 +1009,7 @@ describe("Phase 13a: Authorization & Role Designer E2E Suite", () => {
         expect(statuses).toEqual([200, 400]);
 
         const failedRes = res1.status === 400 ? res1 : res2;
+        expect(failedRes.body.code).toBe("CANNOT_REMOVE_LAST_ADMIN");
         expect(failedRes.body.detail ?? failedRes.body.message).toMatch(/CANNOT_REMOVE_LAST_ADMIN/);
 
         // Confirm in DB that exactly 1 active admin still exists

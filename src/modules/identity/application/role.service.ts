@@ -28,6 +28,21 @@ import { AuthEmailNotificationService } from "../infra/auth-email-notification.s
 import { SessionRepository } from "../infra/session.repository";
 
 const ADMIN_REQUIRED_PERMISSIONS = ["identity.role.assign", "tenancy.school.update"];
+const CATALOG_PERMISSION_CODES = new Set(PERMISSIONS_CATALOG.map((p) => p.code));
+const MAX_BLOCKED_PERMISSIONS = 50;
+
+function sanitizeBlockedPermissions(codes: string[]): string[] {
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const code of codes) {
+    if (CATALOG_PERMISSION_CODES.has(code) && !seen.has(code)) {
+      seen.add(code);
+      result.push(code);
+      if (result.length >= MAX_BLOCKED_PERMISSIONS) break;
+    }
+  }
+  return result;
+}
 
 @Injectable()
 export class RoleService {
@@ -348,10 +363,11 @@ export class RoleService {
     const actorPerms = new Set(await this.getEffectivePermissions(schoolId, actorUserId));
     const missingPerms = dto.permissionCodes.filter((code) => !actorPerms.has(code));
     if (missingPerms.length > 0) {
+      const blockedPermissions = sanitizeBlockedPermissions(missingPerms);
       throw new ForbiddenException({
         code: ErrorCode.PRIVILEGE_ESCALATION_PREVENTED,
         message: `Privilege escalation prevented: you do not possess permission '${missingPerms[0]}'`,
-        blockedPermissions: missingPerms,
+        ...(blockedPermissions.length > 0 ? { blockedPermissions } : {}),
       });
     }
 
@@ -430,10 +446,11 @@ export class RoleService {
     const actorPerms = new Set(await this.getEffectivePermissions(schoolId, actorUserId));
     const missingClonePerms = sourceRole.permissions.filter((code) => !actorPerms.has(code));
     if (missingClonePerms.length > 0) {
+      const blockedPermissions = sanitizeBlockedPermissions(missingClonePerms);
       throw new ForbiddenException({
         code: ErrorCode.PRIVILEGE_ESCALATION_PREVENTED,
         message: `Privilege escalation prevented: cannot clone role containing permission '${missingClonePerms[0]}' which you do not possess`,
-        blockedPermissions: missingClonePerms,
+        ...(blockedPermissions.length > 0 ? { blockedPermissions } : {}),
       });
     }
 
@@ -485,10 +502,11 @@ export class RoleService {
       const actorPerms = new Set(await this.getEffectivePermissions(schoolId, actorUserId));
       const missingUpdatePerms = dto.permissionCodes.filter((code) => !actorPerms.has(code));
       if (missingUpdatePerms.length > 0) {
+        const blockedPermissions = sanitizeBlockedPermissions(missingUpdatePerms);
         throw new ForbiddenException({
           code: ErrorCode.PRIVILEGE_ESCALATION_PREVENTED,
           message: `Privilege escalation prevented: you do not possess permission '${missingUpdatePerms[0]}'`,
-          blockedPermissions: missingUpdatePerms,
+          ...(blockedPermissions.length > 0 ? { blockedPermissions } : {}),
         });
       }
     }
@@ -675,10 +693,11 @@ export class RoleService {
     const actorPerms = new Set(await this.getEffectivePermissions(schoolId, actorUserId));
     const missingAssignPerms = role.permissions.filter((code) => !actorPerms.has(code));
     if (missingAssignPerms.length > 0) {
+      const blockedPermissions = sanitizeBlockedPermissions(missingAssignPerms);
       throw new ForbiddenException({
         code: ErrorCode.PRIVILEGE_ESCALATION_PREVENTED,
         message: `Privilege escalation prevented: cannot assign role containing permission '${missingAssignPerms[0]}' which you do not possess`,
-        blockedPermissions: missingAssignPerms,
+        ...(blockedPermissions.length > 0 ? { blockedPermissions } : {}),
       });
     }
 
@@ -963,10 +982,11 @@ export class RoleService {
         .map((rp) => rp.permission?.code)
         .filter((code): code is string => Boolean(code) && !actorPerms.has(code));
       if (missingInvitePerms.length > 0) {
+        const blockedPermissions = sanitizeBlockedPermissions(missingInvitePerms);
         throw new ForbiddenException({
           code: ErrorCode.PRIVILEGE_ESCALATION_PREVENTED,
           message: `Privilege escalation prevented: target role contains permission '${missingInvitePerms[0]}' which you do not possess`,
-          blockedPermissions: missingInvitePerms,
+          ...(blockedPermissions.length > 0 ? { blockedPermissions } : {}),
         });
       }
 

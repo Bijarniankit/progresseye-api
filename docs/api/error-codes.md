@@ -24,8 +24,8 @@ All HTTP status codes remain **unchanged** from pre-14-0b behavior.
 | `SPAM_VERIFICATION_FAILED` | `400` | `SPAM_VERIFICATION_FAILED` | `SPAM_VERIFICATION_FAILED` | `src/modules/public/domain/anti-abuse/spam-verification.service.ts:59, 70, 98, 114, 130` | Prompt user to retry Turnstile verification |
 | `VALIDATION_ERROR` | `400` | `VALIDATION_ERROR` | `VALIDATION_ERROR` | `src/common/pipes/zod-validation.pipe.ts:16` & `BadRequestException` without explicit `ErrorCode` | Render field errors from `invalidParams` or `detail` |
 | `BAD_REQUEST` | `400` | `BAD_REQUEST` | `BAD_REQUEST` | Status fallback in `ProblemExceptionFilter.statusCodeToErrorCode` | Treat identically to `VALIDATION_ERROR` (display `detail`) |
-| `UNAUTHORIZED` | `401` | `UNAUTHORIZED` | `UNAUTHORIZED` | `JwtAuthGuard`, `PlatformGuard`, `AuthService`, `PlatformAuthService` | On `/auth/refresh`: treat as session loss & redirect to login. On login: show invalid credentials. |
-| `FORBIDDEN` | `403` | `FORBIDDEN` | `FORBIDDEN` | Status fallback for generic `ForbiddenException` | Show generic access denied |
+| `UNAUTHORIZED` | `401` | `UNAUTHORIZED` | `UNAUTHORIZED` | `JwtAuthGuard`, `PlatformGuard:68,76` (inactive/soft-deleted or revoked-session platform admin), `AuthService`, `PlatformAuthService` | On `/auth/refresh` or `PlatformGuard` `401`: treat as session loss & redirect to login (or platform login). On login: show invalid credentials. |
+| `FORBIDDEN` | `403` | `FORBIDDEN` | `FORBIDDEN` | Status fallback for generic `ForbiddenException`, incl. `PlatformGuard:72` (revoked `platform_admin` role) | Show generic access denied; in platform console on revoked `platform_admin` role, clear session / show access revoked screen. |
 | `NOT_FOUND` | `404` | `NOT_FOUND` | `NOT_FOUND` | Status fallback for `NotFoundException` | Show not-found state |
 | `CONFLICT` | `409` | `CONFLICT` | `CONFLICT` | Status fallback for `ConflictException` | Show conflict message (e.g., duplicate slug) |
 | `UNPROCESSABLE_ENTITY` | `422` | `UNPROCESSABLE_ENTITY` | `UNPROCESSABLE_ENTITY` | `UnprocessableEntityException` | Show validation/entity error |
@@ -87,10 +87,13 @@ All HTTP status codes remain **unchanged** from pre-14-0b behavior.
 
 ### `PRIVILEGE_ESCALATION_PREVENTED` (`blockedPermissions`)
 - When `RoleService` rejects a role creation, clone, update, assignment, or invite because the actor lacks permissions present in the request/target role, `ProblemDetails.blockedPermissions?: string[]` lists the permission codes from the actor's own submission that the actor does not hold (zero information about other users or tenants).
+- `blockedPermissions` is filtered strictly to valid codes in `PERMISSIONS_CATALOG`, deduplicated, and capped at 50 entries (invented/non-catalog strings are never echoed back).
 - `platform.*` permission assignment to a tenant role is split into its own code: `PLATFORM_PERMISSION_FORBIDDEN` (`403`).
 
 ### `Retry-After` Header (`429 RATE_LIMIT_EXCEEDED`)
-- Responses with HTTP status `429` (`RATE_LIMIT_EXCEEDED`)—triggered by Nest `@nestjs/throttler` or `AbusePreventionService` per-IP / endpoint rate limits—always carry a `Retry-After` header (`ProblemExceptionFilter` defaults `Retry-After: 900` if not already set by the throttler/handler).
+- Responses with HTTP status `429` (`RATE_LIMIT_EXCEEDED`) carry a `Retry-After` header:
+  - **`@nestjs/throttler` (`ThrottlerGuard`):** sets `Retry-After` from `THROTTLE_TTL` (default `60000` ms = `60` seconds); `ProblemExceptionFilter` preserves that header when already present.
+  - **`AbusePreventionService` per-IP / endpoint rate limits:** throws `429` without a header, and `ProblemExceptionFilter` sets the constant `Retry-After: 900`, matching `AbusePreventionService`'s real 15-minute (`900`s) Redis window.
 - **Note on login account+IP lockout:** `AbusePreventionService.checkPreLogin` pair lockout (5 failed attempts for a `(schoolId, email, ip)` tuple) intentionally returns a generic non-enumerating **`401` `UNAUTHORIZED`** (`"Invalid credentials."`) **without** `Retry-After`, whereas the 20-attempt per-IP limit returns **`429` `RATE_LIMIT_EXCEEDED`** with `Retry-After: 900`.
 
 ### `/auth/refresh` Session Loss

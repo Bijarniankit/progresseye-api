@@ -196,6 +196,11 @@ Deferred maintenance chores and dependency upgrades scheduled for execution at t
 - **Checklist Item**:
   - Review in Phase 20 whether `schools` should require an explicit platform-scoped session variable or `SECURITY DEFINER` helper instead of allowing unset `app.current_school_id = ''` to read active rows.
 
+### 34. Remove or Exclude Empty `"Function"` Component Schema in OpenAPI
+- **Context**: `openapi/openapi.json` (`components.schemas`) currently contains an empty `"Function": { "type": "object", "properties": {} }` schema emitted by NestJS Swagger reflection.
+- **Checklist Item**:
+  - Identify the decorator/type emitting `"Function"` in Swagger metadata and either fix its type annotation or exclude it during OpenAPI generation.
+
 
 
 
