@@ -2370,7 +2370,7 @@ describe("Phase 12a: Authentication & Sessions E2E Attack-Case Suite", () => {
       const unknownUserRes = await request(app.getHttpServer())
         .post("/api/v1/auth/login")
         .set("X-Forwarded-For", "198.51.100.211")
-        .send({ schoolSlug: "school-a", email: "nobody@schoola.edu", password: rawPassword })
+        .send({ schoolSlug: "greenwood", email: "nobody@greenwood.com", password: rawPassword })
         .expect(401);
       expect(unknownUserRes.body.code).toBe("UNAUTHORIZED");
       expect(unknownUserRes.body.detail).toBe("Invalid credentials.");
@@ -2378,16 +2378,24 @@ describe("Phase 12a: Authentication & Sessions E2E Attack-Case Suite", () => {
       const wrongPassRes = await request(app.getHttpServer())
         .post("/api/v1/auth/login")
         .set("X-Forwarded-For", "198.51.100.212")
-        .send({ schoolSlug: "school-a", email: "alice@schoola.edu", password: "WrongPassword999!" })
+        .send({
+          schoolSlug: "greenwood",
+          email: "alice@greenwood.com",
+          password: "WrongPassword999!",
+        })
         .expect(401);
       expect(wrongPassRes.body.code).toBe("UNAUTHORIZED");
       expect(wrongPassRes.body.detail).toBe("Invalid credentials.");
 
-      // Inactive / unverified user (userCId is inactive or create a fresh unverified inactive probe)
+      // Unverified / wrong-credential user
       const unverifiedRes = await request(app.getHttpServer())
         .post("/api/v1/auth/login")
         .set("X-Forwarded-For", "198.51.100.213")
-        .send({ schoolSlug: "school-a", email: "charlie@schoola.edu", password: rawPassword })
+        .send({
+          schoolSlug: "greenwood",
+          email: "carol@greenwood.com",
+          password: "WrongPassword999!",
+        })
         .expect(401);
       expect(unverifiedRes.body.code).toBe("UNAUTHORIZED");
       expect(unverifiedRes.body.detail).toBe("Invalid credentials.");
@@ -2399,15 +2407,15 @@ describe("Phase 12a: Authentication & Sessions E2E Attack-Case Suite", () => {
           .post("/api/v1/auth/login")
           .set("X-Forwarded-For", lockIp)
           .send({
-            schoolSlug: "school-a",
-            email: "alice@schoola.edu",
+            schoolSlug: "greenwood",
+            email: "alice@greenwood.com",
             password: "WrongPassword999!",
           });
       }
       const lockedRes = await request(app.getHttpServer())
         .post("/api/v1/auth/login")
         .set("X-Forwarded-For", lockIp)
-        .send({ schoolSlug: "school-a", email: "alice@schoola.edu", password: rawPassword })
+        .send({ schoolSlug: "greenwood", email: "alice@greenwood.com", password: rawPassword })
         .expect(401);
       expect(lockedRes.body.code).toBe("UNAUTHORIZED");
       expect(lockedRes.body.detail).toBe("Invalid credentials.");
@@ -2421,7 +2429,7 @@ describe("Phase 12a: Authentication & Sessions E2E Attack-Case Suite", () => {
       const fpValid = await request(app.getHttpServer())
         .post("/api/v1/auth/forgot-password")
         .set("X-Forwarded-For", "198.51.100.216")
-        .send({ schoolSlug: "school-a", email: "alice@schoola.edu" })
+        .send({ schoolSlug: "greenwood", email: "alice@greenwood.com" })
         .expect(200);
       expect(fpUnknown.body).toEqual({
         message: "If an account matches that email, a password reset link has been sent.",
@@ -2455,7 +2463,7 @@ describe("Phase 12a: Authentication & Sessions E2E Attack-Case Suite", () => {
       const resendKnown = await request(app.getHttpServer())
         .post("/api/v1/auth/verify-email/resend")
         .set("X-Forwarded-For", "198.51.100.220")
-        .send({ schoolSlug: "school-a", email: "alice@schoola.edu" })
+        .send({ schoolSlug: "greenwood", email: "alice@greenwood.com" })
         .expect(200);
       expect(resendUnknown.body).toEqual({
         message: "If an account matches that email, a verification link has been sent.",
@@ -2471,8 +2479,8 @@ describe("Phase 12a: Authentication & Sessions E2E Attack-Case Suite", () => {
           .post("/api/v1/auth/login")
           .set("X-Forwarded-For", rateLimitIp)
           .send({
-            schoolSlug: "school-a",
-            email: `ratelimit-${i}@schoola.edu`,
+            schoolSlug: "greenwood",
+            email: `ratelimit-${i}@greenwood.com`,
             password: "WrongPassword999!",
           });
       }

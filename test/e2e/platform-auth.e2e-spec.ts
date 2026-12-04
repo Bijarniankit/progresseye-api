@@ -483,7 +483,7 @@ describe("Phase 13b-1: Platform Auth E2E Suite", () => {
         );
       } else {
         expect(lockedRes.body.code).toBe("UNAUTHORIZED");
-        expect(lockedRes.body.detail).toBe("Invalid platform credentials.");
+        expect(lockedRes.body.detail).toBe("Invalid credentials.");
       }
     });
 

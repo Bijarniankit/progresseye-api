@@ -746,6 +746,7 @@ describe("Phase 13a: Authorization & Role Designer E2E Suite", () => {
           lastName: "Creator",
           passwordHash: await argon2.hash(rawPassword),
           isActive: true,
+          isTwoFactorEnabled: true,
         },
       });
       await prisma.userRole.create({
