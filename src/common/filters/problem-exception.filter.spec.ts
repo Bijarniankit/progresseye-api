@@ -1,8 +1,12 @@
 import {
   type ArgumentsHost,
   BadRequestException,
+  ConflictException,
+  ForbiddenException,
+  HttpException,
   HttpStatus,
   NotFoundException,
+  UnauthorizedException,
 } from "@nestjs/common";
 import { ErrorCode } from "../errors/error-codes.enum";
 import { ProblemExceptionFilter } from "./problem-exception.filter";
@@ -100,6 +104,85 @@ describe("ProblemExceptionFilter", () => {
         detail: "Spam verification failed",
         code: ErrorCode.SPAM_VERIFICATION_FAILED,
         traceId: "test-req-123",
+      }),
+    );
+  });
+
+  it("should preserve explicit ErrorCode and blockedPermissions on ForbiddenException", () => {
+    const exception = new ForbiddenException({
+      code: ErrorCode.PRIVILEGE_ESCALATION_PREVENTED,
+      message: "Privilege escalation prevented",
+      blockedPermissions: ["identity.role.delete"],
+    });
+
+    filter.catch(exception, mockHost as unknown as ArgumentsHost);
+
+    expect(mockReply.status).toHaveBeenCalledWith(HttpStatus.FORBIDDEN);
+    expect(mockReply.send).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: "/errors/PRIVILEGE_ESCALATION_PREVENTED",
+        status: HttpStatus.FORBIDDEN,
+        code: ErrorCode.PRIVILEGE_ESCALATION_PREVENTED,
+        detail: "Privilege escalation prevented",
+        blockedPermissions: ["identity.role.delete"],
+      }),
+    );
+  });
+
+  it("should reject unknown/client-supplied code strings and fall back to status code", () => {
+    const exception = new ForbiddenException({
+      code: "CLIENT_INJECTED_CODE",
+      message: "Access denied",
+    });
+
+    filter.catch(exception, mockHost as unknown as ArgumentsHost);
+
+    expect(mockReply.status).toHaveBeenCalledWith(HttpStatus.FORBIDDEN);
+    expect(mockReply.send).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: "/errors/FORBIDDEN",
+        status: HttpStatus.FORBIDDEN,
+        code: ErrorCode.FORBIDDEN,
+        detail: "Access denied",
+      }),
+    );
+  });
+
+  it("should fall back to status-based ErrorCode for exceptions without an explicit code", () => {
+    filter.catch(new UnauthorizedException("Bad token"), mockHost as unknown as ArgumentsHost);
+    expect(mockReply.send).toHaveBeenLastCalledWith(
+      expect.objectContaining({ status: HttpStatus.UNAUTHORIZED, code: ErrorCode.UNAUTHORIZED }),
+    );
+
+    filter.catch(new ConflictException("Already exists"), mockHost as unknown as ArgumentsHost);
+    expect(mockReply.send).toHaveBeenLastCalledWith(
+      expect.objectContaining({ status: HttpStatus.CONFLICT, code: ErrorCode.CONFLICT }),
+    );
+  });
+
+  it("should set Retry-After header and RATE_LIMIT_EXCEEDED code on 429", () => {
+    const mockReplyWithGetter = {
+      ...mockReply,
+      getHeader: jest.fn().mockReturnValue(undefined),
+    };
+    const hostWithGetter = {
+      switchToHttp: () => ({
+        getResponse: () => mockReplyWithGetter,
+        getRequest: () => mockRequest,
+      }),
+    };
+
+    filter.catch(
+      new HttpException("Too many requests", HttpStatus.TOO_MANY_REQUESTS),
+      hostWithGetter as unknown as ArgumentsHost,
+    );
+
+    expect(mockReplyWithGetter.status).toHaveBeenCalledWith(HttpStatus.TOO_MANY_REQUESTS);
+    expect(mockReplyWithGetter.header).toHaveBeenCalledWith("Retry-After", "900");
+    expect(mockReplyWithGetter.send).toHaveBeenCalledWith(
+      expect.objectContaining({
+        status: HttpStatus.TOO_MANY_REQUESTS,
+        code: ErrorCode.RATE_LIMIT_EXCEEDED,
       }),
     );
   });

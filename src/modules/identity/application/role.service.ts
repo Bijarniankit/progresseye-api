@@ -6,6 +6,7 @@ import {
   Optional,
 } from "@nestjs/common";
 import type { Prisma } from "@prisma/client";
+import { ErrorCode } from "../../../common/errors/error-codes.enum";
 import { hmacHash } from "../../../common/utils/sanitization";
 import { AppConfigService } from "../../../config/config.service";
 import { PrismaService } from "../../../infra/prisma/prisma.service";
@@ -337,19 +338,21 @@ export class RoleService {
   async createRole(schoolId: string, actorUserId: string, dto: CreateRoleDto) {
     // 1. Check for platform permissions
     if (dto.permissionCodes.some(isPlatformPermission)) {
-      throw new ForbiddenException(
-        "Platform permissions (platform.*) cannot be assigned to tenant roles",
-      );
+      throw new ForbiddenException({
+        code: ErrorCode.PLATFORM_PERMISSION_FORBIDDEN,
+        message: "Platform permissions (platform.*) cannot be assigned to tenant roles",
+      });
     }
 
     // 2. Anti-escalation check: actor must hold all permissions being granted
     const actorPerms = new Set(await this.getEffectivePermissions(schoolId, actorUserId));
-    for (const code of dto.permissionCodes) {
-      if (!actorPerms.has(code)) {
-        throw new ForbiddenException(
-          `Privilege escalation prevented: you do not possess permission '${code}'`,
-        );
-      }
+    const missingPerms = dto.permissionCodes.filter((code) => !actorPerms.has(code));
+    if (missingPerms.length > 0) {
+      throw new ForbiddenException({
+        code: ErrorCode.PRIVILEGE_ESCALATION_PREVENTED,
+        message: `Privilege escalation prevented: you do not possess permission '${missingPerms[0]}'`,
+        blockedPermissions: missingPerms,
+      });
     }
 
     return this.prisma.withTenant(schoolId, async (tx) => {
@@ -425,12 +428,13 @@ export class RoleService {
 
     // Anti-escalation check: actor must hold all permissions present in the source role
     const actorPerms = new Set(await this.getEffectivePermissions(schoolId, actorUserId));
-    for (const code of sourceRole.permissions) {
-      if (!actorPerms.has(code)) {
-        throw new ForbiddenException(
-          `Privilege escalation prevented: cannot clone role containing permission '${code}' which you do not possess`,
-        );
-      }
+    const missingClonePerms = sourceRole.permissions.filter((code) => !actorPerms.has(code));
+    if (missingClonePerms.length > 0) {
+      throw new ForbiddenException({
+        code: ErrorCode.PRIVILEGE_ESCALATION_PREVENTED,
+        message: `Privilege escalation prevented: cannot clone role containing permission '${missingClonePerms[0]}' which you do not possess`,
+        blockedPermissions: missingClonePerms,
+      });
     }
 
     return this.createRole(schoolId, actorUserId, {
@@ -447,7 +451,10 @@ export class RoleService {
   async updateRole(schoolId: string, actorUserId: string, roleId: string, dto: UpdateRoleDto) {
     const role = await this.getRole(schoolId, roleId);
     if (role.isSystem) {
-      throw new ForbiddenException("Built-in system roles cannot be modified");
+      throw new ForbiddenException({
+        code: ErrorCode.SYSTEM_ROLE_IMMUTABLE,
+        message: "Built-in system roles cannot be modified",
+      });
     }
 
     // Self-role edit protection: actor cannot edit their own assigned role
@@ -460,26 +467,29 @@ export class RoleService {
     });
 
     if (actorRoles.includes(roleId)) {
-      throw new ForbiddenException(
-        "Privilege escalation prevented: you cannot modify your own assigned role",
-      );
+      throw new ForbiddenException({
+        code: ErrorCode.PRIVILEGE_ESCALATION_PREVENTED,
+        message: "Privilege escalation prevented: you cannot modify your own assigned role",
+      });
     }
 
     if (dto.permissionCodes) {
       if (dto.permissionCodes.some(isPlatformPermission)) {
-        throw new ForbiddenException(
-          "Platform permissions (platform.*) cannot be assigned to tenant roles",
-        );
+        throw new ForbiddenException({
+          code: ErrorCode.PLATFORM_PERMISSION_FORBIDDEN,
+          message: "Platform permissions (platform.*) cannot be assigned to tenant roles",
+        });
       }
 
       // Anti-escalation check
       const actorPerms = new Set(await this.getEffectivePermissions(schoolId, actorUserId));
-      for (const code of dto.permissionCodes) {
-        if (!actorPerms.has(code)) {
-          throw new ForbiddenException(
-            `Privilege escalation prevented: you do not possess permission '${code}'`,
-          );
-        }
+      const missingUpdatePerms = dto.permissionCodes.filter((code) => !actorPerms.has(code));
+      if (missingUpdatePerms.length > 0) {
+        throw new ForbiddenException({
+          code: ErrorCode.PRIVILEGE_ESCALATION_PREVENTED,
+          message: `Privilege escalation prevented: you do not possess permission '${missingUpdatePerms[0]}'`,
+          blockedPermissions: missingUpdatePerms,
+        });
       }
     }
 
@@ -497,9 +507,11 @@ export class RoleService {
         if (grantsAdmin && !willGrantAdmin) {
           const remainingAdmins = await this.countOtherActiveAdmins(tx, schoolId, roleId);
           if (remainingAdmins <= 0) {
-            throw new BadRequestException(
-              "Cannot modify role: this would leave the school with zero active administrators (CANNOT_REMOVE_LAST_ADMIN)",
-            );
+            throw new BadRequestException({
+              code: ErrorCode.CANNOT_REMOVE_LAST_ADMIN,
+              message:
+                "Cannot modify role: this would leave the school with zero active administrators (CANNOT_REMOVE_LAST_ADMIN)",
+            });
           }
         }
       }
@@ -584,7 +596,10 @@ export class RoleService {
   async deleteRole(schoolId: string, actorUserId: string, roleId: string): Promise<void> {
     const role = await this.getRole(schoolId, roleId);
     if (role.isSystem) {
-      throw new ForbiddenException("Built-in system roles cannot be deleted");
+      throw new ForbiddenException({
+        code: ErrorCode.SYSTEM_ROLE_IMMUTABLE,
+        message: "Built-in system roles cannot be deleted",
+      });
     }
 
     await this.prisma.withTenant(schoolId, async (tx) => {
@@ -598,9 +613,11 @@ export class RoleService {
       if (grantsAdmin) {
         const remainingAdmins = await this.countOtherActiveAdmins(tx, schoolId, roleId);
         if (remainingAdmins <= 0) {
-          throw new BadRequestException(
-            "Cannot delete role: this would leave the school with zero active administrators (CANNOT_REMOVE_LAST_ADMIN)",
-          );
+          throw new BadRequestException({
+            code: ErrorCode.CANNOT_REMOVE_LAST_ADMIN,
+            message:
+              "Cannot delete role: this would leave the school with zero active administrators (CANNOT_REMOVE_LAST_ADMIN)",
+          });
         }
       }
 
@@ -645,21 +662,24 @@ export class RoleService {
    */
   async assignRole(schoolId: string, actorUserId: string, dto: AssignRoleDto) {
     if (actorUserId === dto.userId) {
-      throw new ForbiddenException(
-        "Privilege escalation prevented: you cannot assign roles to yourself (CANNOT_SELF_ASSIGN_ROLE)",
-      );
+      throw new ForbiddenException({
+        code: ErrorCode.CANNOT_SELF_ASSIGN_ROLE,
+        message:
+          "Privilege escalation prevented: you cannot assign roles to yourself (CANNOT_SELF_ASSIGN_ROLE)",
+      });
     }
 
     const role = await this.getRole(schoolId, dto.roleId);
 
     // Anti-escalation check: actor must possess all permissions of the role being assigned
     const actorPerms = new Set(await this.getEffectivePermissions(schoolId, actorUserId));
-    for (const code of role.permissions) {
-      if (!actorPerms.has(code)) {
-        throw new ForbiddenException(
-          `Privilege escalation prevented: cannot assign role containing permission '${code}' which you do not possess`,
-        );
-      }
+    const missingAssignPerms = role.permissions.filter((code) => !actorPerms.has(code));
+    if (missingAssignPerms.length > 0) {
+      throw new ForbiddenException({
+        code: ErrorCode.PRIVILEGE_ESCALATION_PREVENTED,
+        message: `Privilege escalation prevented: cannot assign role containing permission '${missingAssignPerms[0]}' which you do not possess`,
+        blockedPermissions: missingAssignPerms,
+      });
     }
 
     return this.prisma.withTenant(schoolId, async (tx) => {
@@ -728,9 +748,11 @@ export class RoleService {
         const activeAdmins = await this.getActiveAdminUserIds(tx, schoolId);
         // If target user is an admin and the ONLY admin, refuse!
         if (activeAdmins.includes(dto.userId) && activeAdmins.length <= 1) {
-          throw new BadRequestException(
-            "Cannot unassign role: this user is the last active administrator of the school (CANNOT_REMOVE_LAST_ADMIN)",
-          );
+          throw new BadRequestException({
+            code: ErrorCode.CANNOT_REMOVE_LAST_ADMIN,
+            message:
+              "Cannot unassign role: this user is the last active administrator of the school (CANNOT_REMOVE_LAST_ADMIN)",
+          });
         }
       }
 
@@ -786,9 +808,11 @@ export class RoleService {
 
       const activeAdmins = await this.getActiveAdminUserIds(tx, schoolId);
       if (activeAdmins.includes(targetUserId) && activeAdmins.length <= 1) {
-        throw new BadRequestException(
-          "Cannot deactivate user: this user is the last active administrator of the school (CANNOT_REMOVE_LAST_ADMIN)",
-        );
+        throw new BadRequestException({
+          code: ErrorCode.CANNOT_REMOVE_LAST_ADMIN,
+          message:
+            "Cannot deactivate user: this user is the last active administrator of the school (CANNOT_REMOVE_LAST_ADMIN)",
+        });
       }
 
       await tx.user.update({
@@ -935,13 +959,15 @@ export class RoleService {
 
       // 2. Anti-escalation subset rule: actor must hold all permissions of target role
       const actorPerms = new Set(await this.getEffectivePermissions(schoolId, actorUserId));
-      for (const rp of role.rolePermissions) {
-        const code = rp.permission?.code;
-        if (code && !actorPerms.has(code)) {
-          throw new ForbiddenException(
-            `Privilege escalation prevented: target role contains permission '${code}' which you do not possess`,
-          );
-        }
+      const missingInvitePerms = role.rolePermissions
+        .map((rp) => rp.permission?.code)
+        .filter((code): code is string => Boolean(code) && !actorPerms.has(code));
+      if (missingInvitePerms.length > 0) {
+        throw new ForbiddenException({
+          code: ErrorCode.PRIVILEGE_ESCALATION_PREVENTED,
+          message: `Privilege escalation prevented: target role contains permission '${missingInvitePerms[0]}' which you do not possess`,
+          blockedPermissions: missingInvitePerms,
+        });
       }
 
       // 3. Resolve school for email notifications

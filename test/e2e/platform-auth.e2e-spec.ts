@@ -476,10 +476,76 @@ describe("Phase 13b-1: Platform Auth E2E Suite", () => {
 
       expect([401, 429]).toContain(lockedRes.status);
       if (lockedRes.status === 429) {
+        expect(lockedRes.body.code).toBe("RATE_LIMIT_EXCEEDED");
+        expect(lockedRes.headers["retry-after"]).toBe("900");
         expect(lockedRes.body.message ?? lockedRes.body.detail).toMatch(
           /too many requests|rate limit/i,
         );
+      } else {
+        expect(lockedRes.body.code).toBe("UNAUTHORIZED");
+        expect(lockedRes.body.detail).toBe("Invalid platform credentials.");
       }
+    });
+
+    it("Non-enumeration: POST /api/v1/platform/auth/login returns identical 401 UNAUTHORIZED across unknown user, wrong password, and non-platform-admin", async () => {
+      const unknownRes = await request(app.getHttpServer())
+        .post("/api/v1/platform/auth/login")
+        .set("X-Forwarded-For", "198.51.100.231")
+        .send({ email: "nobody@progresseye.internal", password })
+        .expect(401);
+      expect(unknownRes.body.code).toBe("UNAUTHORIZED");
+      expect(unknownRes.body.detail).toBe("Invalid platform credentials.");
+
+      const wrongPassRes = await request(app.getHttpServer())
+        .post("/api/v1/platform/auth/login")
+        .set("X-Forwarded-For", "198.51.100.232")
+        .send({ email: platformEmail, password: "WrongPassword123!" })
+        .expect(401);
+      expect(wrongPassRes.body.code).toBe("UNAUTHORIZED");
+      expect(wrongPassRes.body.detail).toBe("Invalid platform credentials.");
+
+      const tenantUserRes = await request(app.getHttpServer())
+        .post("/api/v1/platform/auth/login")
+        .set("X-Forwarded-For", "198.51.100.233")
+        .send({ email: tenantEmail, password })
+        .expect(401);
+      expect(tenantUserRes.body.code).toBe("UNAUTHORIZED");
+      expect(tenantUserRes.body.detail).toBe("Invalid platform credentials.");
+    });
+
+    it("JwtAuthGuard: rejects platform_2fa_pending (403 TWO_FACTOR_PENDING) and platform_2fa_setup_pending (403 TWO_FACTOR_REQUIRED) outside challenge/setup routes", async () => {
+      const pendingToken = await tokenService.createTemporaryPlatformTwoFactorToken({
+        userId: platformAdminUserId,
+        setup: false,
+      });
+      const setupToken = await tokenService.createTemporaryPlatformTwoFactorToken({
+        userId: platformAdminUserId,
+        setup: true,
+      });
+
+      const pendingPlatformRes = await request(app.getHttpServer())
+        .get("/api/v1/platform/schools")
+        .set("Authorization", `Bearer ${pendingToken.token}`)
+        .expect(403);
+      expect(pendingPlatformRes.body.code).toBe("TWO_FACTOR_PENDING");
+
+      const pendingMeRes = await request(app.getHttpServer())
+        .get("/api/v1/auth/me")
+        .set("Authorization", `Bearer ${pendingToken.token}`)
+        .expect(403);
+      expect(pendingMeRes.body.code).toBe("TWO_FACTOR_PENDING");
+
+      const setupPlatformRes = await request(app.getHttpServer())
+        .get("/api/v1/platform/schools")
+        .set("Authorization", `Bearer ${setupToken.token}`)
+        .expect(403);
+      expect(setupPlatformRes.body.code).toBe("TWO_FACTOR_REQUIRED");
+
+      const setupMeRes = await request(app.getHttpServer())
+        .get("/api/v1/auth/me")
+        .set("Authorization", `Bearer ${setupToken.token}`)
+        .expect(403);
+      expect(setupMeRes.body.code).toBe("TWO_FACTOR_REQUIRED");
     });
   });
 });

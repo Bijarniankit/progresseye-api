@@ -414,6 +414,7 @@ describe("Phase 13b-2b: Feature Flags, Subscription Plans & AuditInterceptor E2E
         .get("/api/v1/test-feature-probe/biometric")
         .set("Authorization", `Bearer ${principalAToken}`)
         .expect(403);
+      expect(blockedRes.body.code).toBe("FEATURE_DISABLED");
       expect(blockedRes.body.detail ?? blockedRes.body.message).toMatch(/FEATURE_DISABLED/);
 
       // 3. @Public route never blocked by FeatureFlagsGuard
@@ -1140,7 +1141,7 @@ describe("Phase 13b-2b: Feature Flags, Subscription Plans & AuditInterceptor E2E
         .get("/api/v1/identity/features/enabled")
         .set("Authorization", `Bearer ${unenrolledSess.token}`)
         .expect(403);
-      expect(JSON.stringify(twoFaRes.body)).toContain("Two-factor");
+      expect(twoFaRes.body.code).toBe("TWO_FACTOR_REQUIRED");
     });
 
     it("progresseye_app RLS on schools: set_config('app.current_school_id','') exposes active schools, hides inactive schools, and nil-UUID/isolated context returns 0 rows", async () => {

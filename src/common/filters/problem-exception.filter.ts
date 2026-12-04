@@ -31,7 +31,10 @@ export class ProblemExceptionFilter implements ExceptionFilter {
     const traceId =
       (request.headers["x-request-id"] as string | undefined) ?? request.id ?? "unknown";
 
-    const { code, title, detail, invalidParams } = this.extractErrorMetadata(exception, status);
+    const { code, title, detail, invalidParams, blockedPermissions } = this.extractErrorMetadata(
+      exception,
+      status,
+    );
 
     const problem: ProblemDetails = {
       type: `/errors/${code}`,
@@ -43,6 +46,7 @@ export class ProblemExceptionFilter implements ExceptionFilter {
       timestamp: new Date().toISOString(),
       traceId,
       ...(invalidParams && invalidParams.length > 0 ? { invalidParams } : {}),
+      ...(blockedPermissions && blockedPermissions.length > 0 ? { blockedPermissions } : {}),
     };
 
     if (status >= 500) {
@@ -76,6 +80,7 @@ export class ProblemExceptionFilter implements ExceptionFilter {
     title: string;
     detail: string;
     invalidParams?: Array<{ name: string; reason: string }>;
+    blockedPermissions?: string[];
   } {
     if (status === HttpStatus.PAYLOAD_TOO_LARGE) {
       return {
@@ -171,15 +176,45 @@ export class ProblemExceptionFilter implements ExceptionFilter {
       }
 
       const defaultTitle = HttpStatus[status] || "HTTP Exception";
-      const detail =
-        typeof response === "string"
-          ? response
-          : (response as { message?: string }).message || exception.message;
+      let code = this.statusCodeToErrorCode(status);
+      let detail = exception.message;
+      let blockedPermissions: string[] | undefined;
+
+      if (typeof response === "string") {
+        detail = response;
+      } else if (typeof response === "object" && response !== null) {
+        const resp = response as {
+          code?: unknown;
+          message?: string | string[];
+          blockedPermissions?: unknown;
+        };
+
+        if (
+          typeof resp.code === "string" &&
+          Object.values(ErrorCode).includes(resp.code as ErrorCode)
+        ) {
+          code = resp.code as ErrorCode;
+        }
+
+        if (Array.isArray(resp.message)) {
+          detail = resp.message.join("; ");
+        } else if (typeof resp.message === "string") {
+          detail = resp.message;
+        }
+
+        if (
+          Array.isArray(resp.blockedPermissions) &&
+          resp.blockedPermissions.every((item) => typeof item === "string")
+        ) {
+          blockedPermissions = resp.blockedPermissions;
+        }
+      }
 
       return {
-        code: this.statusCodeToErrorCode(status),
+        code,
         title: defaultTitle,
-        detail: Array.isArray(detail) ? detail.join("; ") : detail,
+        detail,
+        blockedPermissions,
       };
     }
 
