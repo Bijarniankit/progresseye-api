@@ -13,4 +13,5 @@ export interface ProblemDetails {
     name: string;
     reason: string;
   }>;
+  blockedPermissions?: string[];
 }

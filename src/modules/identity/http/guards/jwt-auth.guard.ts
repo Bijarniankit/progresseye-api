@@ -6,6 +6,7 @@ import {
   UnauthorizedException,
 } from "@nestjs/common";
 import type { FastifyRequest } from "fastify";
+import { ErrorCode } from "../../../../common/errors/error-codes.enum";
 import { TenantContextService } from "../../../../common/request-context/tenant-context.service";
 import { TokenService } from "../../domain/token.service";
 
@@ -41,21 +42,29 @@ export class JwtAuthGuard implements CanActivate {
     const claims = await this.tokenService.verifyAccessToken(token);
 
     if (claims.scope === "2fa_pending" || claims.scope === "platform_2fa_pending") {
-      throw new ForbiddenException(
-        "Two-factor authentication completion required before accessing this resource.",
-      );
+      throw new ForbiddenException({
+        code: ErrorCode.TWO_FACTOR_PENDING,
+        message: "Two-factor authentication completion required before accessing this resource.",
+      });
     }
 
     if (claims.scope === "pwd_change_pending") {
-      throw new ForbiddenException("Password change required before accessing this resource.");
+      throw new ForbiddenException({
+        code: ErrorCode.PASSWORD_CHANGE_REQUIRED,
+        message: "Password change required before accessing this resource.",
+      });
     }
 
-    if (claims.scope === "2fa_setup_pending") {
+    if (claims.scope === "2fa_setup_pending" || claims.scope === "platform_2fa_setup_pending") {
       const path = (request.url || "").split("?")[0] || "";
-      if (path !== "/api/v1/auth/2fa/setup" && path !== "/api/v1/auth/2fa/enable") {
-        throw new ForbiddenException(
-          "Two-factor authentication setup required before accessing this resource.",
-        );
+      if (
+        claims.scope === "platform_2fa_setup_pending" ||
+        (path !== "/api/v1/auth/2fa/setup" && path !== "/api/v1/auth/2fa/enable")
+      ) {
+        throw new ForbiddenException({
+          code: ErrorCode.TWO_FACTOR_REQUIRED,
+          message: "Two-factor authentication setup required before accessing this resource.",
+        });
       }
     } else if (claims.scope && claims.scope !== "access" && claims.scope !== "platform") {
       throw new ForbiddenException("Invalid token scope for this resource.");
