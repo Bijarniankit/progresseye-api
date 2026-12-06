@@ -201,6 +201,21 @@ Deferred maintenance chores and dependency upgrades scheduled for execution at t
 - **Checklist Item**:
   - Identify the decorator/type emitting `"Function"` in Swagger metadata and either fix its type annotation or exclude it during OpenAPI generation.
 
+### 35. Unify `/auth/refresh` `detail` Strings to Prevent State Leakage
+- **Context**: `AuthService.refresh` currently throws `401 UNAUTHORIZED` with distinct `detail` strings (`"Invalid refresh token"`, `"Session revoked due to token reuse detection"`, `"Refresh token has expired"`, `"Account is inactive"`), which leaks the failure reason that the no-sub-codes decision meant to hide.
+- **Checklist Item**:
+  - Review in Phase 20 and unify `/auth/refresh` `401` `detail` messages (do not change now).
+
+### 36. Compute Dynamic Remaining Redis TTL for `Retry-After` on Abuse-Prevention Limits
+- **Context**: `ProblemExceptionFilter` currently sets a constant `Retry-After: 900` header on `429` responses from `AbusePreventionService` (when no `Retry-After` header is already set).
+- **Checklist Item**:
+  - Return the remaining Redis key TTL from `AbusePreventionService` so `Retry-After` reflects the actual remaining cooldown seconds instead of constant `900`.
+
+### 37. Gate `blockedPermissions` Behind `identity.role.read` on Assign/Invite
+- **Context**: `RoleService.assignRole` and `RoleService.createStaffInvite` include `blockedPermissions` (from the target role's permission set) on `403 PRIVILEGE_ESCALATION_PREVENTED`.
+- **Checklist Item**:
+  - Consider omitting `blockedPermissions` on `assignRole` and `createStaffInvite` unless the actor holds `identity.role.read`.
+
 
 
 

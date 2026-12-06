@@ -852,6 +852,68 @@ describe("Phase 13a: Authorization & Role Designer E2E Suite", () => {
       expect(res.body.code).toBe("SYSTEM_ROLE_IMMUTABLE");
     });
 
+    it("Self-Role Modification Prevention (Custom Role): actor cannot modify their own assigned custom role (403 PRIVILEGE_ESCALATION_PREVENTED)", async () => {
+      if (!dbAvailable) {
+        if (process.env.CI) throw new Error("Database is required in CI");
+        return;
+      }
+
+      const customSelfUserId = uuidv7();
+      const customSelfRole = await prisma.role.create({
+        data: {
+          schoolId: schoolAId,
+          name: "Self-Assigned Custom Editor",
+          slug: `self-custom-editor-${uuidv7().slice(0, 8)}`,
+          isSystem: false,
+        },
+      });
+      const updatePerm = await prisma.permission.findFirst({
+        where: { code: "identity.role.update" },
+      });
+      await prisma.rolePermission.create({
+        data: {
+          schoolId: schoolAId,
+          roleId: customSelfRole.id,
+          permissionId: updatePerm!.id,
+        },
+      });
+      await prisma.user.create({
+        data: {
+          id: customSelfUserId,
+          schoolId: schoolAId,
+          email: `selfedit-${uuidv7().slice(0, 8)}@schoola.edu`,
+          firstName: "Self",
+          lastName: "Editor",
+          passwordHash: await argon2.hash(rawPassword),
+          isActive: true,
+          isTwoFactorEnabled: true,
+        },
+      });
+      await prisma.userRole.create({
+        data: {
+          schoolId: schoolAId,
+          userId: customSelfUserId,
+          roleId: customSelfRole.id,
+        },
+      });
+
+      const sess = await tokenService.createAccessToken({
+        userId: customSelfUserId,
+        schoolId: schoolAId,
+        sessionId: uuidv7(),
+      });
+
+      const res = await request(app.getHttpServer())
+        .put(`/api/v1/identity/roles/${customSelfRole.id}`)
+        .set("Authorization", `Bearer ${sess.token}`)
+        .send({
+          name: "Renamed Self Custom Role",
+        });
+
+      expect(res.status).toBe(403);
+      expect(res.body.code).toBe("PRIVILEGE_ESCALATION_PREVENTED");
+    });
+
     it("System Role Immutability: built-in system roles cannot be deleted or renamed", async () => {
       if (!dbAvailable) {
         if (process.env.CI) throw new Error("Database is required in CI");
