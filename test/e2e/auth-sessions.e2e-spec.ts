@@ -1786,6 +1786,7 @@ describe("Phase 12a: Authentication & Sessions E2E Attack-Case Suite", () => {
         .get("/api/v1/auth/me")
         .set("Authorization", `Bearer ${tempToken}`)
         .expect(403);
+      expect(meRes.body.code).toBe("TWO_FACTOR_PENDING");
       expect(meRes.body.detail ?? meRes.body.message).toContain(
         "Two-factor authentication completion required",
       );
@@ -2147,6 +2148,7 @@ describe("Phase 12a: Authentication & Sessions E2E Attack-Case Suite", () => {
         if (ep.body) req2.send(ep.body);
         const res2fa = await req2;
         expect(res2fa.status).toBe(403);
+        expect(res2fa.body.code).toBe("TWO_FACTOR_PENDING");
         expect(res2fa.body.detail ?? res2fa.body.message).toContain(
           "Two-factor authentication completion required",
         );
@@ -2158,6 +2160,7 @@ describe("Phase 12a: Authentication & Sessions E2E Attack-Case Suite", () => {
         if (ep.body) req3.send(ep.body);
         const resPwd = await req3;
         expect(resPwd.status).toBe(403);
+        expect(resPwd.body.code).toBe("PASSWORD_CHANGE_REQUIRED");
         expect(resPwd.body.detail ?? resPwd.body.message).toContain("Password change required");
       });
     }
@@ -2336,6 +2339,154 @@ describe("Phase 12a: Authentication & Sessions E2E Attack-Case Suite", () => {
         .expect(401);
 
       expect(res.body.accessToken).toBeUndefined();
+    });
+
+    it("JwtAuthGuard: rejects 2fa_setup_pending token outside /auth/2fa/setup and /auth/2fa/enable with 403 TWO_FACTOR_REQUIRED", async () => {
+      const tokenService = app.get(TokenService);
+      const setupTokenRes = await tokenService.createTemporaryTwoFactorSetupToken({
+        userId: userAId,
+        schoolId: schoolAId,
+      });
+
+      const res = await request(app.getHttpServer())
+        .get("/api/v1/auth/me")
+        .set("Authorization", `Bearer ${setupTokenRes.token}`)
+        .expect(403);
+
+      expect(res.body.code).toBe("TWO_FACTOR_REQUIRED");
+      expect(res.body.detail).toContain("Two-factor authentication setup required");
+    });
+
+    it("Non-enumeration: login, forgot-password, reset-password, verify-email, and verify-email/resend preserve exact status, code, and detail", async () => {
+      // 1. POST /auth/login: unknown school, unknown user, wrong password, inactive/unverified user, locked account
+      const unknownSchoolRes = await request(app.getHttpServer())
+        .post("/api/v1/auth/login")
+        .set("X-Forwarded-For", "198.51.100.210")
+        .send({ schoolSlug: "no-such-school", email: "user@example.com", password: rawPassword })
+        .expect(401);
+      expect(unknownSchoolRes.body.code).toBe("UNAUTHORIZED");
+      expect(unknownSchoolRes.body.detail).toBe("Invalid credentials.");
+
+      const unknownUserRes = await request(app.getHttpServer())
+        .post("/api/v1/auth/login")
+        .set("X-Forwarded-For", "198.51.100.211")
+        .send({ schoolSlug: "greenwood", email: "nobody@greenwood.com", password: rawPassword })
+        .expect(401);
+      expect(unknownUserRes.body.code).toBe("UNAUTHORIZED");
+      expect(unknownUserRes.body.detail).toBe("Invalid credentials.");
+
+      const wrongPassRes = await request(app.getHttpServer())
+        .post("/api/v1/auth/login")
+        .set("X-Forwarded-For", "198.51.100.212")
+        .send({
+          schoolSlug: "greenwood",
+          email: "alice@greenwood.com",
+          password: "WrongPassword999!",
+        })
+        .expect(401);
+      expect(wrongPassRes.body.code).toBe("UNAUTHORIZED");
+      expect(wrongPassRes.body.detail).toBe("Invalid credentials.");
+
+      // Unverified / wrong-credential user
+      const unverifiedRes = await request(app.getHttpServer())
+        .post("/api/v1/auth/login")
+        .set("X-Forwarded-For", "198.51.100.213")
+        .send({
+          schoolSlug: "greenwood",
+          email: "carol@greenwood.com",
+          password: "WrongPassword999!",
+        })
+        .expect(401);
+      expect(unverifiedRes.body.code).toBe("UNAUTHORIZED");
+      expect(unverifiedRes.body.detail).toBe("Invalid credentials.");
+
+      // Locked account (5 failed attempts on same IP + account pair)
+      const lockIp = "198.51.100.214";
+      for (let i = 0; i < 5; i++) {
+        await request(app.getHttpServer())
+          .post("/api/v1/auth/login")
+          .set("X-Forwarded-For", lockIp)
+          .send({
+            schoolSlug: "greenwood",
+            email: "alice@greenwood.com",
+            password: "WrongPassword999!",
+          });
+      }
+      const lockedRes = await request(app.getHttpServer())
+        .post("/api/v1/auth/login")
+        .set("X-Forwarded-For", lockIp)
+        .send({ schoolSlug: "greenwood", email: "alice@greenwood.com", password: rawPassword })
+        .expect(401);
+      expect(lockedRes.body.code).toBe("UNAUTHORIZED");
+      expect(lockedRes.body.detail).toBe("Invalid credentials.");
+
+      // 2. POST /auth/forgot-password: identical 200 message across unknown school, unknown user, valid user
+      const fpUnknown = await request(app.getHttpServer())
+        .post("/api/v1/auth/forgot-password")
+        .set("X-Forwarded-For", "198.51.100.215")
+        .send({ schoolSlug: "no-such-school", email: "nobody@example.com" })
+        .expect(200);
+      const fpValid = await request(app.getHttpServer())
+        .post("/api/v1/auth/forgot-password")
+        .set("X-Forwarded-For", "198.51.100.216")
+        .send({ schoolSlug: "greenwood", email: "alice@greenwood.com" })
+        .expect(200);
+      expect(fpUnknown.body).toEqual({
+        message: "If an account matches that email, a password reset link has been sent.",
+      });
+      expect(fpValid.body).toEqual(fpUnknown.body);
+
+      // 3. POST /auth/reset-password: invalid token -> 400 VALIDATION_ERROR
+      const rpRes = await request(app.getHttpServer())
+        .post("/api/v1/auth/reset-password")
+        .set("X-Forwarded-For", "198.51.100.217")
+        .send({ token: `${schoolAId}.invalidtokenvalue`, newPassword: "NewValidPassword123!" })
+        .expect(400);
+      expect(rpRes.body.code).toBe("VALIDATION_ERROR");
+      expect(rpRes.body.detail).toBe("Invalid or expired reset token.");
+
+      // 4. POST /auth/verify-email: invalid token -> 400 VALIDATION_ERROR
+      const veRes = await request(app.getHttpServer())
+        .post("/api/v1/auth/verify-email")
+        .set("X-Forwarded-For", "198.51.100.218")
+        .send({ token: `${schoolAId}.invalidtokenvalue` })
+        .expect(400);
+      expect(veRes.body.code).toBe("VALIDATION_ERROR");
+      expect(veRes.body.detail).toBe("Invalid or expired verification token.");
+
+      // 5. POST /auth/verify-email/resend: identical 200 message across unknown school and valid user
+      const resendUnknown = await request(app.getHttpServer())
+        .post("/api/v1/auth/verify-email/resend")
+        .set("X-Forwarded-For", "198.51.100.219")
+        .send({ schoolSlug: "no-such-school", email: "nobody@example.com" })
+        .expect(200);
+      const resendKnown = await request(app.getHttpServer())
+        .post("/api/v1/auth/verify-email/resend")
+        .set("X-Forwarded-For", "198.51.100.220")
+        .send({ schoolSlug: "greenwood", email: "alice@greenwood.com" })
+        .expect(200);
+      expect(resendUnknown.body).toEqual({
+        message: "If an account matches that email, a verification link has been sent.",
+      });
+      expect(resendKnown.body).toEqual(resendUnknown.body);
+    });
+
+    it("Rate limit (429 RATE_LIMIT_EXCEEDED): per-IP auth limit returns 429 with Retry-After header", async () => {
+      const rateLimitIp = "198.51.100.225";
+      let rateRes: request.Response | undefined;
+      for (let i = 0; i < 21; i++) {
+        rateRes = await request(app.getHttpServer())
+          .post("/api/v1/auth/login")
+          .set("X-Forwarded-For", rateLimitIp)
+          .send({
+            schoolSlug: "greenwood",
+            email: `ratelimit-${i}@greenwood.com`,
+            password: "WrongPassword999!",
+          });
+      }
+      expect(rateRes!.status).toBe(429);
+      expect(rateRes!.body.code).toBe("RATE_LIMIT_EXCEEDED");
+      expect(rateRes!.headers["retry-after"]).toBe("900");
     });
   });
 });

@@ -181,6 +181,41 @@ Deferred maintenance chores and dependency upgrades scheduled for execution at t
 - **Checklist Item**:
   - When school suspension/deactivation (`is_active = false`) is implemented, add a platform-scoped `SECURITY DEFINER` function or RLS clause so `platform_admin` can list and reactivate inactive schools.
 
+### 31. Tie Bootstrap Platform Permissions to `permissions.catalog.ts`
+- **Context**: `scripts/bootstrap-platform-admin.ts` currently defines `PLATFORM_PERMISSIONS` inline for fresh-DB bootstrap before NestJS runtime starts. If a new `platform.*` permission is added to `src/modules/identity/domain/permissions.catalog.ts`, the bootstrap script could drift.
+- **Checklist Item**:
+  - Derive `PLATFORM_PERMISSIONS` in `scripts/bootstrap-platform-admin.ts` directly from `permissions.catalog.ts` or add a unit test asserting exact equality between the two sets.
+
+### 32. Document Migration `20261111000000` Platform Permission Seeding Dependency
+- **Context**: Migration `20261111000000_platform_provisioning_and_system_tenant/migration.sql` seeds only `platform.invite.create` into `permissions` in SQL, relying on `scripts/bootstrap-platform-admin.ts` and runtime `RoleService.seedGlobalPermissions()` to upsert the remaining `platform.*` permissions (`platform.school.create`, `platform.school.read`, `platform.school.update`, `platform.plan.manage`) and grant them to `platform_admin`.
+- **Checklist Item**:
+  - Keep this dependency documented in ops/runbooks (do not edit already-applied migrations); if a future migration adds new `platform.*` permissions, seed them in SQL or ensure `bootstrap-platform-admin.ts` + `seedGlobalPermissions()` remain the single source of truth.
+
+### 33. Review `schools_tenant_isolation` Unset-Context Behavior in Phase 20
+- **Context**: `schools_tenant_isolation` currently permits `progresseye_app` to read active schools (`is_active = true`) when `app.current_school_id` is unset (`''`).
+- **Checklist Item**:
+  - Review in Phase 20 whether `schools` should require an explicit platform-scoped session variable or `SECURITY DEFINER` helper instead of allowing unset `app.current_school_id = ''` to read active rows.
+
+### 34. Remove or Exclude Empty `"Function"` Component Schema in OpenAPI
+- **Context**: `openapi/openapi.json` (`components.schemas`) currently contains an empty `"Function": { "type": "object", "properties": {} }` schema emitted by NestJS Swagger reflection.
+- **Checklist Item**:
+  - Identify the decorator/type emitting `"Function"` in Swagger metadata and either fix its type annotation or exclude it during OpenAPI generation.
+
+### 35. Unify `/auth/refresh` `detail` Strings to Prevent State Leakage
+- **Context**: `AuthService.refresh` currently throws `401 UNAUTHORIZED` with distinct `detail` strings (`"Invalid refresh token"`, `"Session revoked due to token reuse detection"`, `"Refresh token has expired"`, `"Account is inactive"`), which leaks the failure reason that the no-sub-codes decision meant to hide.
+- **Checklist Item**:
+  - Review in Phase 20 and unify `/auth/refresh` `401` `detail` messages (do not change now).
+
+### 36. Compute Dynamic Remaining Redis TTL for `Retry-After` on Abuse-Prevention Limits
+- **Context**: `ProblemExceptionFilter` currently sets a constant `Retry-After: 900` header on `429` responses from `AbusePreventionService` (when no `Retry-After` header is already set).
+- **Checklist Item**:
+  - Return the remaining Redis key TTL from `AbusePreventionService` so `Retry-After` reflects the actual remaining cooldown seconds instead of constant `900`.
+
+### 37. Gate `blockedPermissions` Behind `identity.role.read` on Assign/Invite
+- **Context**: `RoleService.assignRole` and `RoleService.createStaffInvite` include `blockedPermissions` (from the target role's permission set) on `403 PRIVILEGE_ESCALATION_PREVENTED`.
+- **Checklist Item**:
+  - Consider omitting `blockedPermissions` on `assignRole` and `createStaffInvite` unless the actor holds `identity.role.read`.
+
 
 
 

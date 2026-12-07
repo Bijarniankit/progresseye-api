@@ -4,6 +4,7 @@ import { NestFactory } from "@nestjs/core";
 import { FastifyAdapter } from "@nestjs/platform-fastify";
 import { DocumentBuilder, SwaggerModule } from "@nestjs/swagger";
 import { AppModule } from "../app.module";
+import { ProblemDetailsDto } from "../common/errors/problem-details.dto";
 
 async function generateOpenApi() {
   const app = await NestFactory.create(AppModule, new FastifyAdapter(), {
@@ -20,7 +21,9 @@ async function generateOpenApi() {
     .addBearerAuth()
     .build();
 
-  const document = SwaggerModule.createDocument(app, config);
+  const document = SwaggerModule.createDocument(app, config, {
+    extraModels: [ProblemDetailsDto],
+  });
 
   const targetDirs = [
     path.resolve(__dirname, "../../openapi"),

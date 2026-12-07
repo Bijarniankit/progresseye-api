@@ -706,9 +706,84 @@ describe("Phase 13a: Authorization & Role Designer E2E Suite", () => {
         });
 
       expect(res.status).toBe(403);
+      expect(res.body.code).toBe("FORBIDDEN_INSUFFICIENT_PERMISSIONS");
       expect(res.body.detail ?? res.body.message).toMatch(
         /Privilege escalation|missing required permission/,
       );
+    });
+
+    it("Privilege Escalation Prevention (Service Path): actor with identity.role.create receives 403 PRIVILEGE_ESCALATION_PREVENTED with blockedPermissions", async () => {
+      if (!dbAvailable) {
+        if (process.env.CI) throw new Error("Database is required in CI");
+        return;
+      }
+
+      const roleCreatorUserId = uuidv7();
+      const roleCreatorRole = await prisma.role.create({
+        data: {
+          schoolId: schoolAId,
+          name: "Limited Role Creator",
+          slug: `limited-creator-${uuidv7().slice(0, 8)}`,
+          isSystem: false,
+        },
+      });
+      const createPerm = await prisma.permission.findFirst({
+        where: { code: "identity.role.create" },
+      });
+      await prisma.rolePermission.create({
+        data: {
+          schoolId: schoolAId,
+          roleId: roleCreatorRole.id,
+          permissionId: createPerm!.id,
+        },
+      });
+      await prisma.user.create({
+        data: {
+          id: roleCreatorUserId,
+          schoolId: schoolAId,
+          email: `creator-${uuidv7().slice(0, 8)}@schoola.edu`,
+          firstName: "Limited",
+          lastName: "Creator",
+          passwordHash: await argon2.hash(rawPassword),
+          isActive: true,
+          isTwoFactorEnabled: true,
+        },
+      });
+      await prisma.userRole.create({
+        data: {
+          schoolId: schoolAId,
+          userId: roleCreatorUserId,
+          roleId: roleCreatorRole.id,
+        },
+      });
+
+      const sess = await tokenService.createAccessToken({
+        userId: roleCreatorUserId,
+        schoolId: schoolAId,
+        sessionId: uuidv7(),
+      });
+
+      const res = await request(app.getHttpServer())
+        .post("/api/v1/identity/roles")
+        .set("Authorization", `Bearer ${sess.token}`)
+        .send({
+          name: "Escalated Role",
+          slug: `escalated-${uuidv7().slice(0, 8)}`,
+          permissionCodes: [
+            "finance.invoice.create",
+            "finance.invoice.create",
+            "invented.fake.permission",
+            "identity.role.delete",
+          ],
+        })
+        .expect(403);
+
+      expect(res.body.code).toBe("PRIVILEGE_ESCALATION_PREVENTED");
+      expect(res.body.blockedPermissions).toEqual([
+        "finance.invoice.create",
+        "identity.role.delete",
+      ]);
+      expect(res.body.blockedPermissions).not.toContain("invented.fake.permission");
     });
 
     it("Platform Permission Isolation: tenant admin cannot create role with platform.* permissions", async () => {
@@ -727,6 +802,7 @@ describe("Phase 13a: Authorization & Role Designer E2E Suite", () => {
         });
 
       expect(res.status).toBe(403);
+      expect(res.body.code).toBe("PLATFORM_PERMISSION_FORBIDDEN");
       expect(res.body.detail ?? res.body.message).toMatch(
         /Platform permissions .* cannot be assigned to tenant roles/,
       );
@@ -751,6 +827,7 @@ describe("Phase 13a: Authorization & Role Designer E2E Suite", () => {
         });
 
       expect(res.status).toBe(403);
+      expect(res.body.code).toBe("CANNOT_SELF_ASSIGN_ROLE");
       expect(res.body.detail ?? res.body.message).toMatch(/cannot assign roles to yourself/);
     });
 
@@ -772,6 +849,69 @@ describe("Phase 13a: Authorization & Role Designer E2E Suite", () => {
         });
 
       expect(res.status).toBe(403);
+      expect(res.body.code).toBe("SYSTEM_ROLE_IMMUTABLE");
+    });
+
+    it("Self-Role Modification Prevention (Custom Role): actor cannot modify their own assigned custom role (403 PRIVILEGE_ESCALATION_PREVENTED)", async () => {
+      if (!dbAvailable) {
+        if (process.env.CI) throw new Error("Database is required in CI");
+        return;
+      }
+
+      const customSelfUserId = uuidv7();
+      const customSelfRole = await prisma.role.create({
+        data: {
+          schoolId: schoolAId,
+          name: "Self-Assigned Custom Editor",
+          slug: `self-custom-editor-${uuidv7().slice(0, 8)}`,
+          isSystem: false,
+        },
+      });
+      const updatePerm = await prisma.permission.findFirst({
+        where: { code: "identity.role.update" },
+      });
+      await prisma.rolePermission.create({
+        data: {
+          schoolId: schoolAId,
+          roleId: customSelfRole.id,
+          permissionId: updatePerm!.id,
+        },
+      });
+      await prisma.user.create({
+        data: {
+          id: customSelfUserId,
+          schoolId: schoolAId,
+          email: `selfedit-${uuidv7().slice(0, 8)}@schoola.edu`,
+          firstName: "Self",
+          lastName: "Editor",
+          passwordHash: await argon2.hash(rawPassword),
+          isActive: true,
+          isTwoFactorEnabled: true,
+        },
+      });
+      await prisma.userRole.create({
+        data: {
+          schoolId: schoolAId,
+          userId: customSelfUserId,
+          roleId: customSelfRole.id,
+        },
+      });
+
+      const sess = await tokenService.createAccessToken({
+        userId: customSelfUserId,
+        schoolId: schoolAId,
+        sessionId: uuidv7(),
+      });
+
+      const res = await request(app.getHttpServer())
+        .put(`/api/v1/identity/roles/${customSelfRole.id}`)
+        .set("Authorization", `Bearer ${sess.token}`)
+        .send({
+          name: "Renamed Self Custom Role",
+        });
+
+      expect(res.status).toBe(403);
+      expect(res.body.code).toBe("PRIVILEGE_ESCALATION_PREVENTED");
     });
 
     it("System Role Immutability: built-in system roles cannot be deleted or renamed", async () => {
@@ -789,6 +929,7 @@ describe("Phase 13a: Authorization & Role Designer E2E Suite", () => {
         .set("Authorization", `Bearer ${principalAToken}`);
 
       expect(res.status).toBe(403);
+      expect(res.body.code).toBe("SYSTEM_ROLE_IMMUTABLE");
       expect(res.body.detail ?? res.body.message).toMatch(
         /Built-in system roles cannot be deleted/,
       );
@@ -872,6 +1013,7 @@ describe("Phase 13a: Authorization & Role Designer E2E Suite", () => {
         });
 
       expect(secondUnassign.status).toBe(400);
+      expect(secondUnassign.body.code).toBe("CANNOT_REMOVE_LAST_ADMIN");
       expect(secondUnassign.body.detail ?? secondUnassign.body.message).toMatch(
         /CANNOT_REMOVE_LAST_ADMIN/,
       );
@@ -929,6 +1071,7 @@ describe("Phase 13a: Authorization & Role Designer E2E Suite", () => {
         expect(statuses).toEqual([200, 400]);
 
         const failedRes = res1.status === 400 ? res1 : res2;
+        expect(failedRes.body.code).toBe("CANNOT_REMOVE_LAST_ADMIN");
         expect(failedRes.body.detail ?? failedRes.body.message).toMatch(/CANNOT_REMOVE_LAST_ADMIN/);
 
         // Confirm in DB that exactly 1 active admin still exists
@@ -993,6 +1136,7 @@ describe("Phase 13a: Authorization & Role Designer E2E Suite", () => {
           .set("Authorization", `Bearer ${principalAToken}`)
           .expect(400);
 
+        expect(res.body.code).toBe("CANNOT_REMOVE_LAST_ADMIN");
         expect(res.body.detail ?? res.body.message).toMatch(/CANNOT_REMOVE_LAST_ADMIN/);
 
         const user = await prisma.user.findUnique({ where: { id: principalAId } });
@@ -1114,6 +1258,7 @@ describe("Phase 13a: Authorization & Role Designer E2E Suite", () => {
           })
           .expect(400);
 
+        expect(res.body.code).toBe("CANNOT_REMOVE_LAST_ADMIN");
         expect(res.body.detail ?? res.body.message).toMatch(/CANNOT_REMOVE_LAST_ADMIN/);
       } finally {
         // Restore principalA to principal role and clean up
@@ -1169,6 +1314,7 @@ describe("Phase 13a: Authorization & Role Designer E2E Suite", () => {
         .delete(`/api/v1/identity/roles/${principalRole!.id}`)
         .set("Authorization", `Bearer ${principalAToken}`)
         .expect(403);
+      expect(delSysRes.body.code).toBe("SYSTEM_ROLE_IMMUTABLE");
       expect(delSysRes.body.detail ?? delSysRes.body.message).toMatch(/Built-in system roles/);
 
       let customAdminId: string | undefined;
@@ -1237,6 +1383,7 @@ describe("Phase 13a: Authorization & Role Designer E2E Suite", () => {
           .set("Authorization", `Bearer ${principalAToken}`)
           .expect(400);
 
+        expect(res.body.code).toBe("CANNOT_REMOVE_LAST_ADMIN");
         expect(res.body.detail ?? res.body.message).toMatch(/CANNOT_REMOVE_LAST_ADMIN/);
       } finally {
         // Restore principalA
@@ -1566,6 +1713,7 @@ describe("Phase 13a: Authorization & Role Designer E2E Suite", () => {
           .set("Authorization", `Bearer ${principalAToken}`)
           .expect(403);
 
+        expect(res.body.code).toBe("TWO_FACTOR_REQUIRED");
         expect(res.body.detail ?? res.body.message).toMatch(/TWO_FACTOR_REQUIRED/);
       } finally {
         // Restore 2FA for principalA
