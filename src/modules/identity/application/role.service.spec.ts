@@ -1,4 +1,9 @@
-import { BadRequestException, ForbiddenException, NotFoundException } from "@nestjs/common";
+import {
+  BadRequestException,
+  ConflictException,
+  ForbiddenException,
+  NotFoundException,
+} from "@nestjs/common";
 import { AppConfigService } from "../../../config/config.service";
 import { PrismaService } from "../../../infra/prisma/prisma.service";
 import { PermissionCacheService } from "../domain/permission-cache.service";
@@ -86,6 +91,8 @@ describe("RoleService", () => {
       user: {
         findFirst: jest.fn(),
         findUnique: jest.fn(),
+        findMany: jest.fn(),
+        count: jest.fn(),
         update: jest.fn().mockImplementation((args: any) => ({
           id: args.where?.id || targetUserId,
           ...args.data,
@@ -659,6 +666,151 @@ describe("RoleService", () => {
 
       const res2 = await service.getEnabledSchoolFeatures(schoolId);
       expect(res2).toEqual({ enabledFeatures: [] });
+    });
+  });
+
+  describe("updateRole() optimistic concurrency & assignRole() deactivated user guard", () => {
+    it("should throw ConflictException (409) when expectedUpdatedAt does not match updatedAt millisecond timestamp", async () => {
+      const actualDate = new Date("2026-12-17T10:00:00.123Z");
+      mockPrisma.role.findFirst.mockResolvedValue({
+        id: "custom-role-1",
+        name: "Custom",
+        slug: "custom",
+        isSystem: false,
+        updatedAt: actualDate,
+        rolePermissions: [{ permission: { code: "identity.role.read" } }],
+      });
+
+      await expect(
+        service.updateRole(schoolId, actorUserId, "custom-role-1", {
+          name: "Renamed",
+          expectedUpdatedAt: "2026-12-17T09:59:59.000Z",
+        }),
+      ).rejects.toThrow(ConflictException);
+    });
+
+    it("should allow updateRole when expectedUpdatedAt matches updatedAt at millisecond precision", async () => {
+      const actualDate = new Date("2026-12-17T10:00:00.123Z");
+      mockPrisma.role.findFirst
+        .mockResolvedValueOnce({
+          id: "custom-role-1",
+          name: "Custom",
+          slug: "custom",
+          isSystem: false,
+          updatedAt: actualDate,
+          rolePermissions: [{ permission: { code: "identity.role.read" } }],
+        })
+        .mockResolvedValueOnce({
+          id: "custom-role-1",
+          name: "Custom Renamed",
+          slug: "custom",
+          description: null,
+          isSystem: false,
+          createdAt: actualDate,
+          updatedAt: new Date("2026-12-17T10:00:05.000Z"),
+          rolePermissions: [{ permission: { code: "identity.role.read" } }],
+        });
+      mockPrisma.userRole.findMany.mockResolvedValue([]);
+
+      const updated = await service.updateRole(schoolId, actorUserId, "custom-role-1", {
+        name: "Custom Renamed",
+        expectedUpdatedAt: "2026-12-17T10:00:00.123+00:00",
+      });
+      expect(updated.name).toBe("Custom Renamed");
+    });
+
+    it("should reject assignRole for a deactivated user with BadRequestException", async () => {
+      mockPrisma.role.findFirst.mockResolvedValue({
+        id: "role-1",
+        name: "Teacher",
+        slug: "teacher",
+        isSystem: true,
+        rolePermissions: [{ permission: { code: "identity.role.read" } }],
+      });
+      mockCache.get.mockResolvedValue(["identity.role.read"]);
+      mockPrisma.user.findFirst.mockResolvedValue({
+        id: targetUserId,
+        schoolId,
+        isActive: false,
+      });
+
+      await expect(
+        service.assignRole(schoolId, actorUserId, { userId: targetUserId, roleId: "role-1" }),
+      ).rejects.toThrow(BadRequestException);
+    });
+  });
+
+  describe("getUsers()", () => {
+    it("should return allowlisted fields, exclude soft-deleted roles, and count both active and inactive users", async () => {
+      const created1 = new Date("2026-12-17T08:00:00.000Z");
+      const created2 = new Date("2026-12-17T07:00:00.000Z");
+      mockPrisma.user.findMany.mockResolvedValue([
+        {
+          id: "u-1",
+          firstName: "Alice",
+          lastName: "Admin",
+          email: "alice@school.edu",
+          isActive: true,
+          isTwoFactorEnabled: true,
+          createdAt: created1,
+        },
+        {
+          id: "u-2",
+          firstName: "Bob",
+          lastName: "Inactive",
+          email: "bob@school.edu",
+          isActive: false,
+          isTwoFactorEnabled: false,
+          createdAt: created2,
+        },
+      ]);
+      mockPrisma.user.count.mockResolvedValue(2);
+      mockPrisma.userRole.findMany.mockResolvedValue([
+        { userId: "u-1", role: { slug: "principal", deletedAt: null } },
+        { userId: "u-1", role: { slug: "deleted-role", deletedAt: new Date() } },
+        { userId: "u-2", role: { slug: "teacher", deletedAt: null } },
+      ]);
+
+      const res = await service.getUsers(schoolId, { page: 1, limit: 20 });
+      expect(res.total).toBe(2);
+      expect(res.page).toBe(1);
+      expect(res.limit).toBe(20);
+      expect(res.items).toHaveLength(2);
+      expect(Object.keys(res.items[0]!).sort()).toEqual([
+        "createdAt",
+        "email",
+        "firstName",
+        "id",
+        "isActive",
+        "isTwoFactorEnabled",
+        "lastName",
+        "roleSlugs",
+      ]);
+      expect(res.items[0]?.roleSlugs).toEqual(["principal"]);
+      expect(res.items[1]?.isActive).toBe(false);
+    });
+
+    it("should escape SQL LIKE wildcards when search is provided", async () => {
+      mockPrisma.$queryRaw
+        .mockResolvedValueOnce([
+          {
+            id: "u-like",
+            first_name: "100%_Match",
+            last_name: "User",
+            email: "match@school.edu",
+            is_active: true,
+            is_two_factor_enabled: false,
+            created_at: new Date("2026-12-17T08:00:00.000Z"),
+          },
+        ])
+        .mockResolvedValueOnce([{ total: BigInt(1) }]);
+      mockPrisma.userRole.findMany.mockResolvedValue([]);
+
+      const res = await service.getUsers(schoolId, { page: 1, limit: 20, search: "100%_\\test" });
+      expect(res.total).toBe(1);
+      expect(res.items[0]?.firstName).toBe("100%_Match");
+      const firstRawCall = mockPrisma.$queryRaw.mock.calls[0]!;
+      expect(firstRawCall.slice(1)).toContain("%100\\%\\_\\\\test%");
     });
   });
 });

@@ -8,6 +8,7 @@ import {
   Param,
   Post,
   Put,
+  Query,
   Req,
   UseGuards,
 } from "@nestjs/common";
@@ -20,16 +21,31 @@ import { FeatureFlagsGuard } from "../../../common/guards/feature-flags.guard";
 import { PoliciesGuard } from "../../../common/guards/policies.guard";
 import { ZodValidationPipe } from "../../../common/pipes/zod-validation.pipe";
 import { RoleService } from "../application/role.service";
-import { type CreateStaffInviteDto, CreateStaffInviteSchema } from "../dto/invite.dto";
 import {
-  type AssignRoleDto,
+  CreateStaffInviteDto,
+  CreateStaffInviteSchema,
+  StaffInviteResponseDto,
+} from "../dto/invite.dto";
+import {
+  AssignRoleDto,
   assignRoleSchema,
-  type CloneRoleDto,
-  type CreateRoleDto,
+  CloneRoleDto,
+  CreateRoleDto,
   cloneRoleSchema,
   createRoleSchema,
+  DeactivateUserResponseDto,
+  EffectivePermissionsResponseDto,
   EnabledFeaturesResponseDto,
-  type UpdateRoleDto,
+  ListUsersQueryDto,
+  ListUsersQuerySchema,
+  PermissionCatalogItemDto,
+  RoleActionResponseDto,
+  RoleCreatedResponseDto,
+  RoleDetailDto,
+  RoleListItemDto,
+  RoleUpdatedResponseDto,
+  UpdateRoleDto,
+  UserListResponseDto,
   updateRoleSchema,
 } from "../dto/role.dto";
 import { JwtAuthGuard } from "./guards/jwt-auth.guard";
@@ -72,7 +88,12 @@ export class RoleController {
   @Get("permissions")
   @RequirePermission("read", "identity.role")
   @ApiOperation({ summary: "List all global system permissions" })
-  @ApiResponse({ status: 200, description: "Permissions catalog" })
+  @ApiResponse({
+    status: 200,
+    description: "Permissions catalog",
+    type: PermissionCatalogItemDto,
+    isArray: true,
+  })
   async listPermissions() {
     return this.roleService.listPermissions();
   }
@@ -80,7 +101,12 @@ export class RoleController {
   @Get("roles")
   @RequirePermission("read", "identity.role")
   @ApiOperation({ summary: "List all roles for the current school tenant" })
-  @ApiResponse({ status: 200, description: "List of roles" })
+  @ApiResponse({
+    status: 200,
+    description: "List of roles",
+    type: RoleListItemDto,
+    isArray: true,
+  })
   async getRoles(@Req() req: AuthenticatedRequest) {
     return this.roleService.getRoles(req.user.schoolId);
   }
@@ -88,7 +114,7 @@ export class RoleController {
   @Get("roles/:id")
   @RequirePermission("read", "identity.role")
   @ApiOperation({ summary: "Get role details with assigned permissions" })
-  @ApiResponse({ status: 200, description: "Role details" })
+  @ApiResponse({ status: 200, description: "Role details", type: RoleDetailDto })
   async getRole(@Req() req: AuthenticatedRequest, @Param("id") id: string) {
     return this.roleService.getRole(req.user.schoolId, id);
   }
@@ -98,7 +124,7 @@ export class RoleController {
   @RequirePermission("create", "identity.role")
   @AuditHandledInTransaction("Role creation audited inside RoleService.createRole transaction")
   @ApiOperation({ summary: "Create a custom role with anti-escalation validation" })
-  @ApiResponse({ status: 201, description: "Role created" })
+  @ApiResponse({ status: 201, description: "Role created", type: RoleCreatedResponseDto })
   async createRole(
     @Req() req: AuthenticatedRequest,
     @Body(new ZodValidationPipe(createRoleSchema)) dto: CreateRoleDto,
@@ -111,7 +137,7 @@ export class RoleController {
   @RequirePermission("create", "identity.role")
   @AuditHandledInTransaction("Role cloning audited inside RoleService.cloneRole transaction")
   @ApiOperation({ summary: "Clone an existing role into a custom role" })
-  @ApiResponse({ status: 201, description: "Role cloned" })
+  @ApiResponse({ status: 201, description: "Role cloned", type: RoleCreatedResponseDto })
   async cloneRole(
     @Req() req: AuthenticatedRequest,
     @Param("id") id: string,
@@ -125,7 +151,7 @@ export class RoleController {
   @RequirePermission("update", "identity.role")
   @AuditHandledInTransaction("Role update audited inside RoleService.updateRole transaction")
   @ApiOperation({ summary: "Update a custom role" })
-  @ApiResponse({ status: 200, description: "Role updated" })
+  @ApiResponse({ status: 200, description: "Role updated", type: RoleUpdatedResponseDto })
   async updateRole(
     @Req() req: AuthenticatedRequest,
     @Param("id") id: string,
@@ -149,7 +175,7 @@ export class RoleController {
   @RequirePermission("assign", "identity.role")
   @AuditHandledInTransaction("Role assignment audited inside RoleService.assignRole transaction")
   @ApiOperation({ summary: "Assign a role to a user" })
-  @ApiResponse({ status: 200, description: "Role assigned" })
+  @ApiResponse({ status: 200, description: "Role assigned", type: RoleActionResponseDto })
   async assignRole(
     @Req() req: AuthenticatedRequest,
     @Body(new ZodValidationPipe(assignRoleSchema)) dto: AssignRoleDto,
@@ -164,12 +190,27 @@ export class RoleController {
     "Role unassignment audited inside RoleService.unassignRole transaction",
   )
   @ApiOperation({ summary: "Unassign a role from a user" })
-  @ApiResponse({ status: 200, description: "Role unassigned" })
+  @ApiResponse({ status: 200, description: "Role unassigned", type: RoleActionResponseDto })
   async unassignRole(
     @Req() req: AuthenticatedRequest,
     @Body(new ZodValidationPipe(assignRoleSchema)) dto: AssignRoleDto,
   ) {
     return this.roleService.unassignRole(req.user.schoolId, req.user.userId, dto);
+  }
+
+  @Get("users")
+  @RequirePermission("read", "identity.user")
+  @ApiOperation({ summary: "List non-deleted users in the current school tenant (paginated)" })
+  @ApiResponse({
+    status: 200,
+    description: "Paginated school user directory",
+    type: UserListResponseDto,
+  })
+  async getUsers(
+    @Req() req: AuthenticatedRequest,
+    @Query(new ZodValidationPipe(ListUsersQuerySchema)) query: ListUsersQueryDto,
+  ) {
+    return this.roleService.getUsers(req.user.schoolId, query);
   }
 
   @Post("users/:id/deactivate")
@@ -179,7 +220,7 @@ export class RoleController {
     "User deactivation audited inside RoleService.deactivateUser transaction",
   )
   @ApiOperation({ summary: "Deactivate a user with last-admin lockout protection" })
-  @ApiResponse({ status: 200, description: "User deactivated" })
+  @ApiResponse({ status: 200, description: "User deactivated", type: DeactivateUserResponseDto })
   async deactivateUser(@Req() req: AuthenticatedRequest, @Param("id") id: string) {
     return this.roleService.deactivateUser(req.user.schoolId, req.user.userId, id);
   }
@@ -187,7 +228,11 @@ export class RoleController {
   @Get("users/me/effective-permissions")
   @Authenticated("Returns effective permissions and role slugs for current authenticated user")
   @ApiOperation({ summary: "Get effective permissions and roles for current authenticated user" })
-  @ApiResponse({ status: 200, description: "Effective permissions and role slugs" })
+  @ApiResponse({
+    status: 200,
+    description: "Effective permissions and role slugs",
+    type: EffectivePermissionsResponseDto,
+  })
   async getEffectivePermissionsForMe(@Req() req: AuthenticatedRequest) {
     return this.roleService.getEffectivePermissionsForMe(req.user.schoolId, req.user.userId);
   }
@@ -199,7 +244,11 @@ export class RoleController {
     "Staff invite creation audited atomically inside RoleService.createStaffInvite transaction",
   )
   @ApiOperation({ summary: "Create and dispatch onboarding invite for a staff member" })
-  @ApiResponse({ status: 201, description: "Invitation created and dispatched" })
+  @ApiResponse({
+    status: 201,
+    description: "Invitation created and dispatched",
+    type: StaffInviteResponseDto,
+  })
   @ApiResponse({ status: 400, description: "Validation error" })
   @ApiResponse({
     status: 403,

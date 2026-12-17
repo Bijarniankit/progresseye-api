@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ConflictException,
   ForbiddenException,
   Injectable,
   NotFoundException,
@@ -23,7 +24,13 @@ import {
 } from "../domain/permissions.catalog";
 import { TokenService } from "../domain/token.service";
 import type { CreateStaffInviteDto } from "../dto/invite.dto";
-import type { AssignRoleDto, CloneRoleDto, CreateRoleDto, UpdateRoleDto } from "../dto/role.dto";
+import type {
+  AssignRoleDto,
+  CloneRoleDto,
+  CreateRoleDto,
+  ListUsersQueryDto,
+  UpdateRoleDto,
+} from "../dto/role.dto";
 import { AuthEmailNotificationService } from "../infra/auth-email-notification.service";
 import { SessionRepository } from "../infra/session.repository";
 
@@ -262,6 +269,166 @@ export class RoleService {
   }
 
   /**
+   * Lists non-deleted users in a school tenant (paginated) under RLS.
+   * Excludes soft-deleted users while counting both active and inactive users.
+   * Returns only allowlisted directory fields and non-deleted role slugs.
+   */
+  async getUsers(schoolId: string, query: ListUsersQueryDto) {
+    const page = query.page ?? 1;
+    const limit = query.limit ?? 20;
+    const skip = (page - 1) * limit;
+    const search = query.search?.trim();
+
+    return this.prisma.withTenant(schoolId, async (tx) => {
+      let userRows: Array<{
+        id: string;
+        firstName: string;
+        lastName: string;
+        email: string;
+        isActive: boolean;
+        isTwoFactorEnabled: boolean;
+        createdAt: Date;
+      }>;
+      let total: number;
+
+      if (search) {
+        const escaped = search.replace(/[\\%_]/g, "\\$&");
+        const likePattern = `%${escaped}%`;
+
+        const rawRows = await tx.$queryRaw<
+          Array<{
+            id: string;
+            first_name: string;
+            last_name: string;
+            email: string;
+            is_active: boolean;
+            is_two_factor_enabled: boolean;
+            created_at: Date;
+          }>
+        >`
+          SELECT
+            u.id,
+            u.first_name,
+            u.last_name,
+            u.email::text AS email,
+            u.is_active,
+            u.is_two_factor_enabled,
+            u.created_at
+          FROM users u
+          WHERE u.school_id = ${schoolId}::uuid
+            AND u.deleted_at IS NULL
+            AND (
+              u.first_name ILIKE ${likePattern} ESCAPE '\'
+              OR u.last_name ILIKE ${likePattern} ESCAPE '\'
+              OR u.email::text ILIKE ${likePattern} ESCAPE '\'
+            )
+          ORDER BY u.created_at DESC, u.id ASC
+          LIMIT ${limit} OFFSET ${skip}
+        `;
+
+        const countRows = await tx.$queryRaw<Array<{ total: bigint }>>`
+          SELECT COUNT(*)::bigint AS total
+          FROM users u
+          WHERE u.school_id = ${schoolId}::uuid
+            AND u.deleted_at IS NULL
+            AND (
+              u.first_name ILIKE ${likePattern} ESCAPE '\'
+              OR u.last_name ILIKE ${likePattern} ESCAPE '\'
+              OR u.email::text ILIKE ${likePattern} ESCAPE '\'
+            )
+        `;
+
+        userRows = rawRows.map((row) => ({
+          id: row.id,
+          firstName: row.first_name,
+          lastName: row.last_name,
+          email: row.email,
+          isActive: row.is_active,
+          isTwoFactorEnabled: row.is_two_factor_enabled,
+          createdAt: row.created_at,
+        }));
+        total = Number(countRows[0]?.total ?? 0);
+      } else {
+        const where: Prisma.UserWhereInput = {
+          schoolId,
+          deletedAt: null,
+        };
+
+        const [rows, count] = await Promise.all([
+          tx.user.findMany({
+            where,
+            orderBy: [{ createdAt: "desc" }, { id: "asc" }],
+            skip,
+            take: limit,
+            select: {
+              id: true,
+              firstName: true,
+              lastName: true,
+              email: true,
+              isActive: true,
+              isTwoFactorEnabled: true,
+              createdAt: true,
+            },
+          }),
+          tx.user.count({ where }),
+        ]);
+
+        userRows = rows;
+        total = count;
+      }
+
+      const userIds = userRows.map((u) => u.id);
+      const roleSlugsByUserId = new Map<string, string[]>();
+
+      if (userIds.length > 0) {
+        const userRoles = await tx.userRole.findMany({
+          where: {
+            schoolId,
+            userId: { in: userIds },
+            role: { deletedAt: null },
+          },
+          select: {
+            userId: true,
+            role: {
+              select: {
+                slug: true,
+                deletedAt: true,
+              },
+            },
+          },
+        });
+
+        for (const ur of userRoles) {
+          if (ur.role && !ur.role.deletedAt) {
+            const list = roleSlugsByUserId.get(ur.userId) ?? [];
+            list.push(ur.role.slug);
+            roleSlugsByUserId.set(ur.userId, list);
+          }
+        }
+        for (const list of roleSlugsByUserId.values()) {
+          list.sort();
+        }
+      }
+
+      return {
+        items: userRows.map((u) => ({
+          id: u.id,
+          firstName: u.firstName,
+          lastName: u.lastName,
+          email: u.email,
+          isActive: u.isActive,
+          isTwoFactorEnabled: u.isTwoFactorEnabled,
+          roleSlugs: roleSlugsByUserId.get(u.id) ?? [],
+          createdAt: u.createdAt,
+        })),
+        total,
+        page,
+        limit,
+      };
+    });
+  }
+
+  /**
    * Lists all available system permissions in the global catalog.
    */
   async listPermissions(): Promise<
@@ -463,61 +630,93 @@ export class RoleService {
   }
 
   /**
-   * Updates a custom role, with anti-escalation and self-role edit protection.
+   * Updates a custom role inside a single transaction, acquiring FOR UPDATE on the role row
+   * before optimistic concurrency, self-role, escalation, and last-admin checks.
    */
   async updateRole(schoolId: string, actorUserId: string, roleId: string, dto: UpdateRoleDto) {
-    const role = await this.getRole(schoolId, roleId);
-    if (role.isSystem) {
-      throw new ForbiddenException({
-        code: ErrorCode.SYSTEM_ROLE_IMMUTABLE,
-        message: "Built-in system roles cannot be modified",
-      });
-    }
+    return this.prisma.withTenant(schoolId, async (tx) => {
+      if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(roleId)) {
+        await tx.$queryRaw`
+          SELECT id
+          FROM roles
+          WHERE id = ${roleId}::uuid AND school_id = ${schoolId}::uuid AND deleted_at IS NULL
+          FOR UPDATE
+        `;
+      }
 
-    // Self-role edit protection: actor cannot edit their own assigned role
-    const actorRoles = await this.prisma.withTenant(schoolId, async (tx) => {
-      const ur = await tx.userRole.findMany({
+      const roleRecord = await tx.role.findFirst({
+        where: { id: roleId, schoolId, deletedAt: null },
+        include: {
+          rolePermissions: {
+            include: { permission: true },
+          },
+        },
+      });
+      if (!roleRecord) {
+        throw new NotFoundException("Role not found");
+      }
+
+      const existingPermissions = roleRecord.rolePermissions.map((rp) => rp.permission.code);
+
+      if (roleRecord.isSystem) {
+        throw new ForbiddenException({
+          code: ErrorCode.SYSTEM_ROLE_IMMUTABLE,
+          message: "Built-in system roles cannot be modified",
+        });
+      }
+
+      if (dto.expectedUpdatedAt !== undefined) {
+        const expectedMs = Date.parse(dto.expectedUpdatedAt);
+        const actualMs = roleRecord.updatedAt.getTime();
+        if (Number.isNaN(expectedMs) || expectedMs !== actualMs) {
+          throw new ConflictException({
+            code: ErrorCode.CONFLICT,
+            message: "Role has been modified by another administrator. Reload and try again.",
+          });
+        }
+      }
+
+      // Self-role edit protection: actor cannot edit their own assigned role
+      const actorRoleRows = await tx.userRole.findMany({
         where: { schoolId, userId: actorUserId },
         select: { roleId: true },
       });
-      return ur.map((r) => r.roleId);
-    });
-
-    if (actorRoles.includes(roleId)) {
-      throw new ForbiddenException({
-        code: ErrorCode.PRIVILEGE_ESCALATION_PREVENTED,
-        message: "Privilege escalation prevented: you cannot modify your own assigned role",
-      });
-    }
-
-    if (dto.permissionCodes) {
-      if (dto.permissionCodes.some(isPlatformPermission)) {
-        throw new ForbiddenException({
-          code: ErrorCode.PLATFORM_PERMISSION_FORBIDDEN,
-          message: "Platform permissions (platform.*) cannot be assigned to tenant roles",
-        });
-      }
-
-      // Anti-escalation check
-      const actorPerms = new Set(await this.getEffectivePermissions(schoolId, actorUserId));
-      const missingUpdatePerms = dto.permissionCodes.filter((code) => !actorPerms.has(code));
-      if (missingUpdatePerms.length > 0) {
-        const blockedPermissions = sanitizeBlockedPermissions(missingUpdatePerms);
+      if (actorRoleRows.some((r) => r.roleId === roleId)) {
         throw new ForbiddenException({
           code: ErrorCode.PRIVILEGE_ESCALATION_PREVENTED,
-          message: `Privilege escalation prevented: you do not possess permission '${missingUpdatePerms[0]}'`,
-          ...(blockedPermissions.length > 0 ? { blockedPermissions } : {}),
+          message: "Privilege escalation prevented: you cannot modify your own assigned role",
         });
       }
-    }
 
-    return this.prisma.withTenant(schoolId, async (tx) => {
+      if (dto.permissionCodes) {
+        if (dto.permissionCodes.some(isPlatformPermission)) {
+          throw new ForbiddenException({
+            code: ErrorCode.PLATFORM_PERMISSION_FORBIDDEN,
+            message: "Platform permissions (platform.*) cannot be assigned to tenant roles",
+          });
+        }
+
+        // Anti-escalation check
+        const actorPerms = new Set(await this.getEffectivePermissions(schoolId, actorUserId));
+        const missingUpdatePerms = dto.permissionCodes.filter((code) => !actorPerms.has(code));
+        if (missingUpdatePerms.length > 0) {
+          const blockedPermissions = sanitizeBlockedPermissions(missingUpdatePerms);
+          throw new ForbiddenException({
+            code: ErrorCode.PRIVILEGE_ESCALATION_PREVENTED,
+            message: `Privilege escalation prevented: you do not possess permission '${missingUpdatePerms[0]}'`,
+            ...(blockedPermissions.length > 0 ? { blockedPermissions } : {}),
+          });
+        }
+      }
+
       // Row lock active users to prevent race with last-admin removal
       await tx.$queryRaw`SELECT id FROM users WHERE school_id = ${schoolId}::uuid AND is_active = true FOR UPDATE`;
 
       // Last-admin guard if permissions are changing
       if (dto.permissionCodes) {
-        const grantsAdmin = ADMIN_REQUIRED_PERMISSIONS.every((p) => role.permissions.includes(p));
+        const grantsAdmin = ADMIN_REQUIRED_PERMISSIONS.every((p) =>
+          existingPermissions.includes(p),
+        );
         const willGrantAdmin = ADMIN_REQUIRED_PERMISSIONS.every((p) =>
           dto.permissionCodes!.includes(p),
         );
@@ -707,6 +906,9 @@ export class RoleService {
       });
       if (!user) {
         throw new NotFoundException("Target user not found in this school");
+      }
+      if (!user.isActive) {
+        throw new BadRequestException("Cannot assign role to a deactivated user");
       }
 
       const userRole = await tx.userRole.upsert({

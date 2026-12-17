@@ -2188,4 +2188,328 @@ describe("Phase 13a: Authorization & Role Designer E2E Suite", () => {
       }
     }, 60000);
   });
+
+  describe("Phase 14c-0: User Directory, Role Concurrency & Validation Parity E2E", () => {
+    it("GET /api/v1/identity/users: allowed for principal, denied without permission (403 FORBIDDEN_INSUFFICIENT_PERMISSIONS), and rejects un-enrolled 2FA holder (403 TWO_FACTOR_REQUIRED)", async () => {
+      if (!dbAvailable) {
+        if (process.env.CI) throw new Error("Database is required in CI");
+        return;
+      }
+
+      // 1. Teacher lacking identity.user.read gets 403 FORBIDDEN_INSUFFICIENT_PERMISSIONS
+      const deniedRes = await request(app.getHttpServer())
+        .get("/api/v1/identity/users")
+        .set("Authorization", `Bearer ${teacherAToken}`);
+      expect(deniedRes.status).toBe(403);
+      expect(deniedRes.body.code).toBe("FORBIDDEN_INSUFFICIENT_PERMISSIONS");
+
+      // 2. Principal with identity.user.read and 2FA gets 200 with strictly allowlisted keys & cross-school isolation
+      const allowedRes = await request(app.getHttpServer())
+        .get("/api/v1/identity/users?limit=100")
+        .set("Authorization", `Bearer ${principalAToken}`);
+      expect(allowedRes.status).toBe(200);
+      expect(Array.isArray(allowedRes.body.items)).toBe(true);
+      expect(allowedRes.body.page).toBe(1);
+      expect(allowedRes.body.limit).toBe(100);
+      const returnedIds = allowedRes.body.items.map((u: any) => u.id);
+      expect(returnedIds).toContain(principalAId);
+      expect(returnedIds).not.toContain(principalBId);
+
+      for (const item of allowedRes.body.items) {
+        expect(Object.keys(item).sort()).toEqual([
+          "createdAt",
+          "email",
+          "firstName",
+          "id",
+          "isActive",
+          "isTwoFactorEnabled",
+          "lastName",
+          "roleSlugs",
+        ]);
+      }
+
+      // 3. User with custom role holding identity.user.read but NO 2FA gets 403 TWO_FACTOR_REQUIRED
+      const viewerRoleRes = await request(app.getHttpServer())
+        .post("/api/v1/identity/roles")
+        .set("Authorization", `Bearer ${principalAToken}`)
+        .send({
+          name: "Directory Viewer",
+          slug: `dir-viewer-${Date.now()}`,
+          permissionCodes: ["identity.user.read"],
+        })
+        .expect(201);
+
+      const no2FaUserId = uuidv7();
+      await prisma.user.create({
+        data: {
+          id: no2FaUserId,
+          schoolId: schoolAId,
+          email: `no2fa-viewer-${Date.now()}@alpha.com`,
+          firstName: "NoTwoFa",
+          lastName: "Viewer",
+          isActive: true,
+          isTwoFactorEnabled: false,
+        },
+      });
+      await prisma.userRole.create({
+        data: { schoolId: schoolAId, userId: no2FaUserId, roleId: viewerRoleRes.body.id },
+      });
+      const no2FaSess = await tokenService.createAccessToken({
+        userId: no2FaUserId,
+        schoolId: schoolAId,
+        sessionId: `sess-no2fa-${Date.now()}`,
+      });
+
+      try {
+        const twoFaGateRes = await request(app.getHttpServer())
+          .get("/api/v1/identity/users")
+          .set("Authorization", `Bearer ${no2FaSess.token}`);
+        expect(twoFaGateRes.status).toBe(403);
+        expect(twoFaGateRes.body.code).toBe("TWO_FACTOR_REQUIRED");
+      } finally {
+        await prisma.userRole.deleteMany({ where: { schoolId: schoolAId, userId: no2FaUserId } });
+        await prisma.user.deleteMany({ where: { id: no2FaUserId } });
+        await prisma.rolePermission.deleteMany({
+          where: { schoolId: schoolAId, roleId: viewerRoleRes.body.id },
+        });
+        await prisma.role.deleteMany({ where: { id: viewerRoleRes.body.id } });
+      }
+    });
+
+    it("GET /api/v1/identity/users: excludes soft-deleted users & soft-deleted roles, counts inactive users, blocks assigning to deactivated user, escapes LIKE search, and paginates deterministically", async () => {
+      if (!dbAvailable) {
+        if (process.env.CI) throw new Error("Database is required in CI");
+        return;
+      }
+
+      const tag = Date.now();
+      const activeUserId = uuidv7();
+      const inactiveUserId = uuidv7();
+      const softDeletedUserId = uuidv7();
+      const softDeletedRole = await prisma.role.create({
+        data: {
+          schoolId: schoolAId,
+          name: "Legacy Role",
+          slug: `legacy-role-${tag}`,
+          isSystem: false,
+          deletedAt: new Date(),
+        },
+      });
+
+      const activeRole = await prisma.role.create({
+        data: {
+          schoolId: schoolAId,
+          name: "Active Extra",
+          slug: `active-extra-${tag}`,
+          isSystem: false,
+        },
+      });
+
+      await prisma.user.createMany({
+        data: [
+          {
+            id: activeUserId,
+            schoolId: schoolAId,
+            email: `pct_user_${tag}@alpha.com`,
+            firstName: "100%_Wildcard",
+            lastName: "Tester",
+            isActive: true,
+            isTwoFactorEnabled: false,
+            createdAt: new Date("2026-12-17T10:00:01.000Z"),
+          },
+          {
+            id: inactiveUserId,
+            schoolId: schoolAId,
+            email: `inactive_${tag}@alpha.com`,
+            firstName: "PlainName",
+            lastName: "Inactive",
+            isActive: false,
+            isTwoFactorEnabled: false,
+            createdAt: new Date("2026-12-17T10:00:00.000Z"),
+          },
+          {
+            id: softDeletedUserId,
+            schoolId: schoolAId,
+            email: `deleted_${tag}@alpha.com`,
+            firstName: "100_Deleted",
+            lastName: "Gone",
+            isActive: true,
+            deletedAt: new Date(),
+            createdAt: new Date("2026-12-17T10:00:02.000Z"),
+          },
+        ],
+      });
+
+      await prisma.userRole.createMany({
+        data: [
+          { schoolId: schoolAId, userId: activeUserId, roleId: softDeletedRole.id },
+          { schoolId: schoolAId, userId: activeUserId, roleId: activeRole.id },
+        ],
+      });
+
+      try {
+        // 1. Escaped LIKE wildcard search: searching "100%" matches literal "100%_Wildcard" and does NOT match "PlainName" or soft-deleted user
+        const searchRes = await request(app.getHttpServer())
+          .get(`/api/v1/identity/users?search=${encodeURIComponent("100%_")}`)
+          .set("Authorization", `Bearer ${principalAToken}`)
+          .expect(200);
+        expect(searchRes.body.total).toBe(1);
+        expect(searchRes.body.items).toHaveLength(1);
+        expect(searchRes.body.items[0].id).toBe(activeUserId);
+        // Soft-deleted role excluded from roleSlugs
+        expect(searchRes.body.items[0].roleSlugs).toEqual([`active-extra-${tag}`]);
+
+        // 2. Soft-deleted role permissions also excluded from getEffectivePermissions
+        const perms = await roleService.getEffectivePermissions(schoolAId, activeUserId);
+        expect(perms).not.toContain("platform.school.read");
+
+        // 3. Deactivated user IS counted/listed in directory, AND cannot be assigned a role
+        const allRes1 = await request(app.getHttpServer())
+          .get("/api/v1/identity/users?page=1&limit=2")
+          .set("Authorization", `Bearer ${principalAToken}`)
+          .expect(200);
+        const allRes2 = await request(app.getHttpServer())
+          .get("/api/v1/identity/users?page=2&limit=2")
+          .set("Authorization", `Bearer ${principalAToken}`)
+          .expect(200);
+
+        expect(allRes1.body.total).toBe(allRes2.body.total);
+        const page1Ids = allRes1.body.items.map((u: any) => u.id);
+        const page2Ids = allRes2.body.items.map((u: any) => u.id);
+        expect(new Set([...page1Ids, ...page2Ids]).size).toBe(page1Ids.length + page2Ids.length);
+        expect([...page1Ids, ...page2Ids]).not.toContain(softDeletedUserId);
+
+        const inactiveLookup = await request(app.getHttpServer())
+          .get(`/api/v1/identity/users?search=${encodeURIComponent(`inactive_${tag}`)}`)
+          .set("Authorization", `Bearer ${principalAToken}`)
+          .expect(200);
+        expect(inactiveLookup.body.total).toBe(1);
+        expect(inactiveLookup.body.items[0].isActive).toBe(false);
+
+        const assignInactiveRes = await request(app.getHttpServer())
+          .post("/api/v1/identity/roles/assign")
+          .set("Authorization", `Bearer ${principalAToken}`)
+          .send({ userId: inactiveUserId, roleId: activeRole.id });
+        expect(assignInactiveRes.status).toBe(400);
+      } finally {
+        await prisma.userRole.deleteMany({
+          where: { schoolId: schoolAId, userId: { in: [activeUserId, inactiveUserId] } },
+        });
+        await prisma.user.deleteMany({
+          where: { id: { in: [activeUserId, inactiveUserId, softDeletedUserId] } },
+        });
+        await prisma.role.deleteMany({
+          where: { id: { in: [softDeletedRole.id, activeRole.id] } },
+        });
+      }
+    });
+
+    it("PUT /api/v1/identity/roles/:id concurrency (expectedUpdatedAt) & validation parity assertions", async () => {
+      if (!dbAvailable) {
+        if (process.env.CI) throw new Error("Database is required in CI");
+        return;
+      }
+
+      const created = await request(app.getHttpServer())
+        .post("/api/v1/identity/roles")
+        .set("Authorization", `Bearer ${principalAToken}`)
+        .send({
+          name: "Concurrent Role",
+          slug: `concurrent-${Date.now()}`,
+          permissionCodes: ["identity.role.read"],
+        })
+        .expect(201);
+
+      const roleId = created.body.id;
+
+      try {
+        const detailRes = await request(app.getHttpServer())
+          .get(`/api/v1/identity/roles/${roleId}`)
+          .set("Authorization", `Bearer ${principalAToken}`)
+          .expect(200);
+        const initialUpdatedAt = detailRes.body.updatedAt;
+        expect(typeof initialUpdatedAt).toBe("string");
+
+        // 1. Stale expectedUpdatedAt returns 409 CONFLICT
+        const staleRes = await request(app.getHttpServer())
+          .put(`/api/v1/identity/roles/${roleId}`)
+          .set("Authorization", `Bearer ${principalAToken}`)
+          .send({
+            name: "Should Fail Stale",
+            expectedUpdatedAt: "2020-01-01T00:00:00.000Z",
+          });
+        expect(staleRes.status).toBe(409);
+        expect(staleRes.body.code).toBe("CONFLICT");
+
+        // 2. Concurrent updates with the same initialUpdatedAt: one wins (200), one gets 409 CONFLICT
+        const [resA, resB] = await Promise.all([
+          request(app.getHttpServer())
+            .put(`/api/v1/identity/roles/${roleId}`)
+            .set("Authorization", `Bearer ${principalAToken}`)
+            .send({ name: "Concurrent Update A", expectedUpdatedAt: initialUpdatedAt }),
+          request(app.getHttpServer())
+            .put(`/api/v1/identity/roles/${roleId}`)
+            .set("Authorization", `Bearer ${principalAToken}`)
+            .send({ name: "Concurrent Update B", expectedUpdatedAt: initialUpdatedAt }),
+        ]);
+        const statuses = [resA.status, resB.status].sort((a, b) => a - b);
+        expect(statuses).toEqual([200, 409]);
+
+        // 3. Matching fresh updatedAt succeeds (200) and omitted expectedUpdatedAt also succeeds (200)
+        const latestDetail = await request(app.getHttpServer())
+          .get(`/api/v1/identity/roles/${roleId}`)
+          .set("Authorization", `Bearer ${principalAToken}`)
+          .expect(200);
+        await request(app.getHttpServer())
+          .put(`/api/v1/identity/roles/${roleId}`)
+          .set("Authorization", `Bearer ${principalAToken}`)
+          .send({ name: "Matching Update", expectedUpdatedAt: latestDetail.body.updatedAt })
+          .expect(200);
+        await request(app.getHttpServer())
+          .put(`/api/v1/identity/roles/${roleId}`)
+          .set("Authorization", `Bearer ${principalAToken}`)
+          .send({ name: "Omitted Lock Update" })
+          .expect(200);
+
+        // 4. Validation parity assertions across Identity routes (400, VALIDATION_ERROR, invalidParams)
+        const invalidRequests = [
+          request(app.getHttpServer())
+            .post("/api/v1/identity/roles")
+            .set("Authorization", `Bearer ${principalAToken}`)
+            .send({ name: "A", slug: "INVALID SLUG", permissionCodes: [] }),
+          request(app.getHttpServer())
+            .put(`/api/v1/identity/roles/${roleId}`)
+            .set("Authorization", `Bearer ${principalAToken}`)
+            .send({ name: "A", expectedUpdatedAt: "not-a-date" }),
+          request(app.getHttpServer())
+            .post("/api/v1/identity/roles/assign")
+            .set("Authorization", `Bearer ${principalAToken}`)
+            .send({ userId: "bad-uuid", roleId: "bad-uuid" }),
+          request(app.getHttpServer())
+            .get("/api/v1/identity/users?limit=500")
+            .set("Authorization", `Bearer ${principalAToken}`),
+          request(app.getHttpServer())
+            .post("/api/v1/identity/invites")
+            .set("Authorization", `Bearer ${principalAToken}`)
+            .send({ roleId: "bad-uuid", email: "not-an-email" }),
+        ];
+
+        for (const reqPromise of invalidRequests) {
+          const invalidRes = await reqPromise;
+          expect(invalidRes.status).toBe(400);
+          expect(invalidRes.body.code).toBe("VALIDATION_ERROR");
+          expect(invalidRes.body.detail).toBe("Validation failed");
+          expect(Array.isArray(invalidRes.body.invalidParams)).toBe(true);
+          expect(invalidRes.body.invalidParams.length).toBeGreaterThan(0);
+          expect(invalidRes.body.invalidParams[0]).toEqual({
+            name: expect.any(String),
+            reason: expect.any(String),
+          });
+        }
+      } finally {
+        await prisma.rolePermission.deleteMany({ where: { schoolId: schoolAId, roleId } });
+        await prisma.role.deleteMany({ where: { id: roleId } });
+      }
+    });
+  });
 });

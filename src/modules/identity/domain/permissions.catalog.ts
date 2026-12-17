@@ -283,6 +283,7 @@ export const SENSITIVE_PERMISSIONS = [
   "identity.role.delete",
   "identity.role.assign",
   "identity.user.create",
+  "identity.user.read",
   "identity.user.update",
   "identity.user.delete",
 

@@ -142,7 +142,7 @@ Deferred maintenance chores and dependency upgrades scheduled for execution at t
 - **Context**: In Phase 13b-2, mandatory 2FA enrollment is derived at guard-level from sensitive permissions (`SENSITIVE_PERMISSIONS`), covering `platform_admin`, `principal`, and `accountant`.
 - **Checklist Item**:
   - Revisit the list of roles and permissions mandating two-factor authentication as subsequent domain modules (e.g. examination management, student medical and counseling records, payroll) are introduced in later phases.
-  - Extend `SENSITIVE_PERMISSIONS` (e.g. `finance.payment.record`, `people.student.write`, `people.staff.write`, `identity.user.read`, `identity.audit.read`) when revisiting this list.
+  - Extend `SENSITIVE_PERMISSIONS` (e.g. `finance.payment.record`, `people.student.write`, `people.staff.write`, `identity.audit.read`; `identity.user.read` was added in Phase 14c-0) when revisiting this list.
   - Evaluate whether additional administrative roles (such as `exam_coordinator` or HR personnel) should require mandatory 2FA enrollment upon joining or role assignment.
 
 ### 24. Refuse `POST /api/v1/auth/2fa/disable` for Roles Requiring 2FA
