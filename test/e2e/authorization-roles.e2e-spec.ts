@@ -28,6 +28,7 @@ describe("Phase 13a: Authorization & Role Designer E2E Suite", () => {
   let totpService: TotpService;
   let redisService: RedisService;
   let dbAvailable = false;
+  const capturedLogs: string[] = [];
 
   const schoolAId = uuidv7();
   const schoolBId = uuidv7();
@@ -45,6 +46,14 @@ describe("Phase 13a: Authorization & Role Designer E2E Suite", () => {
   const rawPassword = "Password12345!";
 
   beforeAll(async () => {
+    (globalThis as unknown as { __PINO_TEST_STREAM__: Writable }).__PINO_TEST_STREAM__ =
+      new Writable({
+        write(chunk, _enc, cb) {
+          capturedLogs.push(chunk.toString());
+          cb();
+        },
+      });
+
     const moduleFixture: TestingModule = await Test.createTestingModule({
       imports: [AppModule],
     }).compile();
@@ -249,6 +258,7 @@ describe("Phase 13a: Authorization & Role Designer E2E Suite", () => {
   });
 
   afterAll(async () => {
+    delete (globalThis as unknown as { __PINO_TEST_STREAM__?: Writable }).__PINO_TEST_STREAM__;
     if (app) await app.close();
     if (prisma) await prisma.$disconnect();
   });
@@ -2187,5 +2197,696 @@ describe("Phase 13a: Authorization & Role Designer E2E Suite", () => {
         await adminPrisma.$disconnect();
       }
     }, 60000);
+  });
+
+  describe("Phase 14c-0: User Directory, Role Concurrency & Validation Parity E2E", () => {
+    it("GET /api/v1/identity/users: allows principal with allowlisted keys and cross-school isolation", async () => {
+      if (!dbAvailable) {
+        if (process.env.CI) throw new Error("Database is required in CI");
+        return;
+      }
+
+      const allowedRes = await request(app.getHttpServer())
+        .get("/api/v1/identity/users?limit=100")
+        .set("Authorization", `Bearer ${principalAToken}`)
+        .expect(200);
+      expect(Array.isArray(allowedRes.body.items)).toBe(true);
+      expect(allowedRes.body.page).toBe(1);
+      expect(allowedRes.body.limit).toBe(100);
+      const returnedIds = allowedRes.body.items.map((u: any) => u.id);
+      expect(returnedIds).toContain(principalAId);
+      expect(returnedIds).not.toContain(principalBId);
+
+      for (const item of allowedRes.body.items) {
+        expect(Object.keys(item).sort()).toEqual([
+          "createdAt",
+          "email",
+          "firstName",
+          "id",
+          "isActive",
+          "isTwoFactorEnabled",
+          "lastName",
+          "roleSlugs",
+        ]);
+      }
+    });
+
+    it("GET /api/v1/identity/users: denies user lacking identity.user.read (403 FORBIDDEN_INSUFFICIENT_PERMISSIONS)", async () => {
+      if (!dbAvailable) {
+        if (process.env.CI) throw new Error("Database is required in CI");
+        return;
+      }
+
+      const deniedRes = await request(app.getHttpServer())
+        .get("/api/v1/identity/users")
+        .set("Authorization", `Bearer ${teacherAToken}`);
+      expect(deniedRes.status).toBe(403);
+      expect(deniedRes.body.code).toBe("FORBIDDEN_INSUFFICIENT_PERMISSIONS");
+    });
+
+    it("GET /api/v1/identity/users: rejects custom role holding only identity.user.read without 2FA (403 TWO_FACTOR_REQUIRED)", async () => {
+      if (!dbAvailable) {
+        if (process.env.CI) throw new Error("Database is required in CI");
+        return;
+      }
+
+      const viewerRoleRes = await request(app.getHttpServer())
+        .post("/api/v1/identity/roles")
+        .set("Authorization", `Bearer ${principalAToken}`)
+        .send({
+          name: "Directory Viewer Only",
+          slug: `dir-viewer-only-${Date.now()}`,
+          permissionCodes: ["identity.user.read"],
+        })
+        .expect(201);
+
+      const no2FaUserId = uuidv7();
+      await prisma.user.create({
+        data: {
+          id: no2FaUserId,
+          schoolId: schoolAId,
+          email: `no2fa-viewer-${Date.now()}@alpha.com`,
+          firstName: "NoTwoFa",
+          lastName: "Viewer",
+          isActive: true,
+          isTwoFactorEnabled: false,
+        },
+      });
+      await prisma.userRole.create({
+        data: { schoolId: schoolAId, userId: no2FaUserId, roleId: viewerRoleRes.body.id },
+      });
+      const no2FaSess = await tokenService.createAccessToken({
+        userId: no2FaUserId,
+        schoolId: schoolAId,
+        sessionId: `sess-no2fa-${Date.now()}`,
+      });
+
+      try {
+        const twoFaGateRes = await request(app.getHttpServer())
+          .get("/api/v1/identity/users")
+          .set("Authorization", `Bearer ${no2FaSess.token}`);
+        expect(twoFaGateRes.status).toBe(403);
+        expect(twoFaGateRes.body.code).toBe("TWO_FACTOR_REQUIRED");
+      } finally {
+        await prisma.userRole.deleteMany({ where: { schoolId: schoolAId, userId: no2FaUserId } });
+        await prisma.user.deleteMany({ where: { id: no2FaUserId } });
+        await prisma.rolePermission.deleteMany({
+          where: { schoolId: schoolAId, roleId: viewerRoleRes.body.id },
+        });
+        await prisma.role.deleteMany({ where: { id: viewerRoleRes.body.id } });
+      }
+    });
+
+    it("GET /api/v1/identity/users: supports mixed-case search and escapes SQL LIKE %, _, and \\", async () => {
+      if (!dbAvailable) {
+        if (process.env.CI) throw new Error("Database is required in CI");
+        return;
+      }
+
+      const tag = Date.now();
+      const pctId = uuidv7();
+      const underId = uuidv7();
+      const slashId = uuidv7();
+      const caseId = uuidv7();
+
+      await prisma.user.createMany({
+        data: [
+          {
+            id: pctId,
+            schoolId: schoolAId,
+            email: `pct-${tag}@alpha.com`,
+            firstName: "100%Literal",
+            lastName: "Search",
+            isActive: true,
+          },
+          {
+            id: underId,
+            schoolId: schoolAId,
+            email: `under-${tag}@alpha.com`,
+            firstName: "under_score_literal",
+            lastName: "Search",
+            isActive: true,
+          },
+          {
+            id: slashId,
+            schoolId: schoolAId,
+            email: `slash-${tag}@alpha.com`,
+            firstName: "back\\slash\\literal",
+            lastName: "Search",
+            isActive: true,
+          },
+          {
+            id: caseId,
+            schoolId: schoolAId,
+            email: `mixedcase-${tag}@alpha.com`,
+            firstName: "MixedCaseAlpha",
+            lastName: "Person",
+            isActive: true,
+          },
+        ],
+      });
+
+      try {
+        const pctRes = await request(app.getHttpServer())
+          .get(`/api/v1/identity/users?search=${encodeURIComponent("100%")}`)
+          .set("Authorization", `Bearer ${principalAToken}`)
+          .expect(200);
+        expect(pctRes.body.items.map((u: any) => u.id)).toEqual([pctId]);
+
+        const underRes = await request(app.getHttpServer())
+          .get(`/api/v1/identity/users?search=${encodeURIComponent("under_score")}`)
+          .set("Authorization", `Bearer ${principalAToken}`)
+          .expect(200);
+        expect(underRes.body.items.map((u: any) => u.id)).toEqual([underId]);
+
+        const slashRes = await request(app.getHttpServer())
+          .get(`/api/v1/identity/users?search=${encodeURIComponent("back\\slash")}`)
+          .set("Authorization", `Bearer ${principalAToken}`)
+          .expect(200);
+        expect(slashRes.body.items.map((u: any) => u.id)).toEqual([slashId]);
+
+        const mixedRes = await request(app.getHttpServer())
+          .get(`/api/v1/identity/users?search=${encodeURIComponent("mIxEdCaSeAlPhA")}`)
+          .set("Authorization", `Bearer ${principalAToken}`)
+          .expect(200);
+        expect(mixedRes.body.items.map((u: any) => u.id)).toEqual([caseId]);
+      } finally {
+        await prisma.user.deleteMany({
+          where: { id: { in: [pctId, underId, slashId, caseId] } },
+        });
+      }
+    });
+
+    it("GET /api/v1/identity/users: paginates deterministically across 3 pages with consistent total and no gaps or duplicates", async () => {
+      if (!dbAvailable) {
+        if (process.env.CI) throw new Error("Database is required in CI");
+        return;
+      }
+
+      const tag = Date.now();
+      const extraUserIds = [uuidv7(), uuidv7(), uuidv7(), uuidv7(), uuidv7()];
+      await prisma.user.createMany({
+        data: extraUserIds.map((id, i) => ({
+          id,
+          schoolId: schoolAId,
+          email: `page3-${i}-${tag}@alpha.com`,
+          firstName: `PageUser${i}`,
+          lastName: `Batch${tag}`,
+          isActive: i % 2 === 0,
+          createdAt: new Date(Date.UTC(2026, 11, 17, 10, 0, i)),
+        })),
+      });
+
+      try {
+        const [p1, p2, p3] = await Promise.all([
+          request(app.getHttpServer())
+            .get("/api/v1/identity/users?page=1&limit=2")
+            .set("Authorization", `Bearer ${principalAToken}`)
+            .expect(200),
+          request(app.getHttpServer())
+            .get("/api/v1/identity/users?page=2&limit=2")
+            .set("Authorization", `Bearer ${principalAToken}`)
+            .expect(200),
+          request(app.getHttpServer())
+            .get("/api/v1/identity/users?page=3&limit=2")
+            .set("Authorization", `Bearer ${principalAToken}`)
+            .expect(200),
+        ]);
+
+        expect(p1.body.total).toBeGreaterThanOrEqual(5);
+        expect(p2.body.total).toBe(p1.body.total);
+        expect(p3.body.total).toBe(p1.body.total);
+        expect(p1.body.items).toHaveLength(2);
+        expect(p2.body.items).toHaveLength(2);
+        expect(p3.body.items.length).toBeGreaterThanOrEqual(1);
+
+        const combinedIds = [
+          ...p1.body.items.map((u: any) => u.id),
+          ...p2.body.items.map((u: any) => u.id),
+          ...p3.body.items.map((u: any) => u.id),
+        ];
+        expect(new Set(combinedIds).size).toBe(combinedIds.length);
+      } finally {
+        await prisma.user.deleteMany({ where: { id: { in: extraUserIds } } });
+      }
+    });
+
+    it("GET /api/v1/identity/users & assignRole: excludes soft-deleted users/roles, lists inactive users, and blocks assigning to deactivated user (400)", async () => {
+      if (!dbAvailable) {
+        if (process.env.CI) throw new Error("Database is required in CI");
+        return;
+      }
+
+      const tag = Date.now();
+      const activeUserId = uuidv7();
+      const inactiveUserId = uuidv7();
+      const softDeletedUserId = uuidv7();
+      const softDeletedRole = await prisma.role.create({
+        data: {
+          schoolId: schoolAId,
+          name: "Legacy Role",
+          slug: `legacy-role-${tag}`,
+          isSystem: false,
+          deletedAt: new Date(),
+        },
+      });
+      const activeRole = await prisma.role.create({
+        data: {
+          schoolId: schoolAId,
+          name: "Active Extra",
+          slug: `active-extra-${tag}`,
+          isSystem: false,
+        },
+      });
+
+      await prisma.user.createMany({
+        data: [
+          {
+            id: activeUserId,
+            schoolId: schoolAId,
+            email: `targetactive_${tag}@alpha.com`,
+            firstName: "ActiveTarget",
+            lastName: "Tester",
+            isActive: true,
+          },
+          {
+            id: inactiveUserId,
+            schoolId: schoolAId,
+            email: `inactive_${tag}@alpha.com`,
+            firstName: "PlainName",
+            lastName: "Inactive",
+            isActive: false,
+          },
+          {
+            id: softDeletedUserId,
+            schoolId: schoolAId,
+            email: `deleted_${tag}@alpha.com`,
+            firstName: `Deleted_${tag}`,
+            lastName: "Gone",
+            isActive: true,
+            deletedAt: new Date(),
+          },
+        ],
+      });
+
+      const schoolUpdatePerm = await prisma.permission.findFirst({
+        where: { code: "tenancy.school.update" },
+      });
+      if (schoolUpdatePerm) {
+        await prisma.rolePermission.create({
+          data: {
+            schoolId: schoolAId,
+            roleId: softDeletedRole.id,
+            permissionId: schoolUpdatePerm.id,
+          },
+        });
+      }
+
+      await prisma.userRole.createMany({
+        data: [
+          { schoolId: schoolAId, userId: activeUserId, roleId: softDeletedRole.id },
+          { schoolId: schoolAId, userId: activeUserId, roleId: activeRole.id },
+        ],
+      });
+
+      try {
+        const activeLookup = await request(app.getHttpServer())
+          .get(`/api/v1/identity/users?search=${encodeURIComponent(`targetactive_${tag}`)}`)
+          .set("Authorization", `Bearer ${principalAToken}`)
+          .expect(200);
+        expect(activeLookup.body.total).toBe(1);
+        expect(activeLookup.body.items[0].roleSlugs).toEqual([`active-extra-${tag}`]);
+
+        const perms = await roleService.getEffectivePermissions(schoolAId, activeUserId);
+        expect(perms).not.toContain("tenancy.school.update");
+
+        const deletedLookup = await request(app.getHttpServer())
+          .get(`/api/v1/identity/users?search=${encodeURIComponent(`deleted_${tag}`)}`)
+          .set("Authorization", `Bearer ${principalAToken}`)
+          .expect(200);
+        expect(deletedLookup.body.total).toBe(0);
+
+        const inactiveLookup = await request(app.getHttpServer())
+          .get(`/api/v1/identity/users?search=${encodeURIComponent(`inactive_${tag}`)}`)
+          .set("Authorization", `Bearer ${principalAToken}`)
+          .expect(200);
+        expect(inactiveLookup.body.total).toBe(1);
+        expect(inactiveLookup.body.items[0].isActive).toBe(false);
+
+        const assignInactiveRes = await request(app.getHttpServer())
+          .post("/api/v1/identity/roles/assign")
+          .set("Authorization", `Bearer ${principalAToken}`)
+          .send({ userId: inactiveUserId, roleId: activeRole.id });
+        expect(assignInactiveRes.status).toBe(400);
+      } finally {
+        await prisma.userRole.deleteMany({
+          where: { schoolId: schoolAId, userId: { in: [activeUserId, inactiveUserId] } },
+        });
+        await prisma.rolePermission.deleteMany({
+          where: { schoolId: schoolAId, roleId: softDeletedRole.id },
+        });
+        await prisma.user.deleteMany({
+          where: { id: { in: [activeUserId, inactiveUserId, softDeletedUserId] } },
+        });
+        await prisma.role.deleteMany({
+          where: { id: { in: [softDeletedRole.id, activeRole.id] } },
+        });
+      }
+    });
+
+    it("PUT /api/v1/identity/roles/:id: expectedUpdatedAt rejects stale (409 CONFLICT), accepts matching/omitted (200), and resolves concurrent updates to [200, 409]", async () => {
+      if (!dbAvailable) {
+        if (process.env.CI) throw new Error("Database is required in CI");
+        return;
+      }
+
+      const created = await request(app.getHttpServer())
+        .post("/api/v1/identity/roles")
+        .set("Authorization", `Bearer ${principalAToken}`)
+        .send({
+          name: "Concurrent Role",
+          slug: `concurrent-${Date.now()}`,
+          permissionCodes: ["identity.role.read"],
+        })
+        .expect(201);
+
+      const roleId = created.body.id;
+
+      try {
+        const detailRes = await request(app.getHttpServer())
+          .get(`/api/v1/identity/roles/${roleId}`)
+          .set("Authorization", `Bearer ${principalAToken}`)
+          .expect(200);
+        const initialUpdatedAt = detailRes.body.updatedAt;
+        expect(typeof initialUpdatedAt).toBe("string");
+
+        const staleRes = await request(app.getHttpServer())
+          .put(`/api/v1/identity/roles/${roleId}`)
+          .set("Authorization", `Bearer ${principalAToken}`)
+          .send({
+            name: "Should Fail Stale",
+            expectedUpdatedAt: "2020-01-01T00:00:00.000Z",
+          });
+        expect(staleRes.status).toBe(409);
+        expect(staleRes.body.code).toBe("CONFLICT");
+
+        if (!app.getHttpServer().listening) {
+          await app.listen(0, "127.0.0.1");
+        }
+        const [resA, resB] = await Promise.all([
+          request(app.getHttpServer())
+            .put(`/api/v1/identity/roles/${roleId}`)
+            .set("Authorization", `Bearer ${principalAToken}`)
+            .send({ name: "Concurrent Update A", expectedUpdatedAt: initialUpdatedAt }),
+          request(app.getHttpServer())
+            .put(`/api/v1/identity/roles/${roleId}`)
+            .set("Authorization", `Bearer ${principalAToken}`)
+            .send({ name: "Concurrent Update B", expectedUpdatedAt: initialUpdatedAt }),
+        ]);
+        const statuses = [resA.status, resB.status].sort((a, b) => a - b);
+        expect(statuses).toEqual([200, 409]);
+
+        const latestDetail = await request(app.getHttpServer())
+          .get(`/api/v1/identity/roles/${roleId}`)
+          .set("Authorization", `Bearer ${principalAToken}`)
+          .expect(200);
+        await request(app.getHttpServer())
+          .put(`/api/v1/identity/roles/${roleId}`)
+          .set("Authorization", `Bearer ${principalAToken}`)
+          .send({ name: "Matching Update", expectedUpdatedAt: latestDetail.body.updatedAt })
+          .expect(200);
+        await request(app.getHttpServer())
+          .put(`/api/v1/identity/roles/${roleId}`)
+          .set("Authorization", `Bearer ${principalAToken}`)
+          .send({ name: "Omitted Lock Update" })
+          .expect(200);
+      } finally {
+        await prisma.rolePermission.deleteMany({ where: { schoolId: schoolAId, roleId } });
+        await prisma.role.deleteMany({ where: { id: roleId } });
+      }
+    });
+
+    it("non-UUID roleId: returns 404 NOT_FOUND on GET/PUT/DELETE/clone and 400 VALIDATION_ERROR on assign/unassign (never 500)", async () => {
+      if (!dbAvailable) {
+        if (process.env.CI) throw new Error("Database is required in CI");
+        return;
+      }
+
+      const [getRes, cloneRes, putRes, deleteRes, assignRes, unassignRes] = await Promise.all([
+        request(app.getHttpServer())
+          .get("/api/v1/identity/roles/not-a-uuid")
+          .set("Authorization", `Bearer ${principalAToken}`),
+        request(app.getHttpServer())
+          .post("/api/v1/identity/roles/not-a-uuid/clone")
+          .set("Authorization", `Bearer ${principalAToken}`)
+          .send({ name: "Clone", slug: "clone-non-uuid" }),
+        request(app.getHttpServer())
+          .put("/api/v1/identity/roles/not-a-uuid")
+          .set("Authorization", `Bearer ${principalAToken}`)
+          .send({ name: "Update Non UUID" }),
+        request(app.getHttpServer())
+          .delete("/api/v1/identity/roles/not-a-uuid")
+          .set("Authorization", `Bearer ${principalAToken}`),
+        request(app.getHttpServer())
+          .post("/api/v1/identity/roles/assign")
+          .set("Authorization", `Bearer ${principalAToken}`)
+          .send({ userId: teacherAId, roleId: "not-a-uuid" }),
+        request(app.getHttpServer())
+          .post("/api/v1/identity/roles/unassign")
+          .set("Authorization", `Bearer ${principalAToken}`)
+          .send({ userId: teacherAId, roleId: "not-a-uuid" }),
+      ]);
+
+      expect(getRes.status).toBe(404);
+      expect(getRes.body.code).toBe("NOT_FOUND");
+      expect(cloneRes.status).toBe(404);
+      expect(cloneRes.body.code).toBe("NOT_FOUND");
+      expect(putRes.status).toBe(404);
+      expect(putRes.body.code).toBe("NOT_FOUND");
+      expect(deleteRes.status).toBe(404);
+      expect(deleteRes.body.code).toBe("NOT_FOUND");
+      expect(assignRes.status).toBe(400);
+      expect(assignRes.body.code).toBe("VALIDATION_ERROR");
+      expect(unassignRes.status).toBe(400);
+      expect(unassignRes.body.code).toBe("VALIDATION_ERROR");
+
+      // Direct service calls with non-UUID roleId also throw 404 NotFoundException rather than 500
+      await expect(
+        roleService.assignRole(schoolAId, principalAId, {
+          userId: teacherAId,
+          roleId: "not-a-uuid",
+        }),
+      ).rejects.toThrow("Role not found");
+      await expect(
+        roleService.unassignRole(schoolAId, principalAId, {
+          userId: teacherAId,
+          roleId: "not-a-uuid",
+        }),
+      ).rejects.toThrow("Role not found");
+    });
+
+    it("concurrent lock order: 20 iterations of (updateRole vs unassignRole) and (deactivateUser vs updateRole) never 500 or emit 40P01 deadlock", async () => {
+      if (!dbAvailable) {
+        if (process.env.CI) throw new Error("Database is required in CI");
+        return;
+      }
+
+      const tag = Date.now();
+      const created = await request(app.getHttpServer())
+        .post("/api/v1/identity/roles")
+        .set("Authorization", `Bearer ${principalAToken}`)
+        .send({
+          name: "Lock Order Role",
+          slug: `lock-order-${tag}`,
+          permissionCodes: ["identity.role.read"],
+        })
+        .expect(201);
+      const roleId = created.body.id;
+
+      const tempUserId = uuidv7();
+      await prisma.user.create({
+        data: {
+          id: tempUserId,
+          schoolId: schoolAId,
+          email: `lock-loop-${tag}@alpha.com`,
+          firstName: "Lock",
+          lastName: "Tester",
+          isActive: true,
+        },
+      });
+
+      await prisma.userRole.create({
+        data: { schoolId: schoolAId, userId: teacherAId, roleId },
+      });
+
+      const logStartIdx = capturedLogs.length;
+      const allowedStatuses = new Set([200, 400, 403, 409]);
+
+      try {
+        if (!app.getHttpServer().listening) {
+          await app.listen(0, "127.0.0.1");
+        }
+
+        for (let i = 0; i < 20; i++) {
+          await prisma.userRole.upsert({
+            where: {
+              schoolId_userId_roleId: {
+                schoolId: schoolAId,
+                userId: teacherAId,
+                roleId,
+              },
+            },
+            update: {},
+            create: { schoolId: schoolAId, userId: teacherAId, roleId },
+          });
+          await prisma.user.update({
+            where: { id: tempUserId },
+            data: { isActive: true },
+          });
+
+          const [updateRes1, unassignRes, updateRes2, deactivateRes] = await Promise.all([
+            request(app.getHttpServer())
+              .put(`/api/v1/identity/roles/${roleId}`)
+              .set("Authorization", `Bearer ${principalAToken}`)
+              .send({
+                name: `Lock Order Unassign ${i}`,
+                permissionCodes: ["identity.role.read"],
+              }),
+            request(app.getHttpServer())
+              .post("/api/v1/identity/roles/unassign")
+              .set("Authorization", `Bearer ${principalAToken}`)
+              .send({ userId: teacherAId, roleId }),
+            request(app.getHttpServer())
+              .put(`/api/v1/identity/roles/${roleId}`)
+              .set("Authorization", `Bearer ${principalAToken}`)
+              .send({
+                name: `Lock Order Deactivate ${i}`,
+                permissionCodes: ["identity.role.read"],
+              }),
+            request(app.getHttpServer())
+              .post(`/api/v1/identity/users/${tempUserId}/deactivate`)
+              .set("Authorization", `Bearer ${principalAToken}`),
+          ]);
+
+          for (const res of [updateRes1, unassignRes, updateRes2, deactivateRes]) {
+            expect(res.status).not.toBe(500);
+            expect(allowedStatuses.has(res.status)).toBe(true);
+            expect(JSON.stringify(res.body)).not.toContain("40P01");
+          }
+        }
+
+        const recentLogs = capturedLogs.slice(logStartIdx).join("\n");
+        expect(recentLogs).not.toContain("40P01");
+        expect(recentLogs.toLowerCase()).not.toContain("deadlock detected");
+      } finally {
+        await prisma.userRole.deleteMany({ where: { schoolId: schoolAId, roleId } });
+        await prisma.user.deleteMany({ where: { id: tempUserId } });
+        await prisma.rolePermission.deleteMany({ where: { schoolId: schoolAId, roleId } });
+        await prisma.role.deleteMany({ where: { id: roleId } });
+      }
+    }, 30000);
+
+    it("Identity DTOs: preserves 400 VALIDATION_ERROR invalidParams parity, omits id/createdAt on permissions catalog, includes updatedAt on roles list, and matches non-enumerating invite responses", async () => {
+      if (!dbAvailable) {
+        if (process.env.CI) throw new Error("Database is required in CI");
+        return;
+      }
+
+      const tag = Date.now();
+      const created = await request(app.getHttpServer())
+        .post("/api/v1/identity/roles")
+        .set("Authorization", `Bearer ${principalAToken}`)
+        .send({
+          name: "Parity Role",
+          slug: `parity-${tag}`,
+          permissionCodes: ["identity.role.read"],
+        })
+        .expect(201);
+      const roleId = created.body.id;
+
+      try {
+        // 1. Permissions catalog & roles list shapes
+        const permsRes = await request(app.getHttpServer())
+          .get("/api/v1/identity/permissions")
+          .set("Authorization", `Bearer ${principalAToken}`)
+          .expect(200);
+        expect(Object.keys(permsRes.body[0]).sort()).toEqual(["code", "description", "module"]);
+
+        const rolesRes = await request(app.getHttpServer())
+          .get("/api/v1/identity/roles")
+          .set("Authorization", `Bearer ${principalAToken}`)
+          .expect(200);
+        expect(typeof rolesRes.body[0].updatedAt).toBe("string");
+
+        // 2. Staff invite non-enumeration: identical keys and message for existing vs new email
+        const teacherRole = rolesRes.body.find((r: any) => r.slug === "teacher");
+        const existingEmailRes = await request(app.getHttpServer())
+          .post("/api/v1/identity/invites")
+          .set("Authorization", `Bearer ${principalAToken}`)
+          .send({ roleId: teacherRole.id, email: "teacher@alpha.com" })
+          .expect(201);
+        const newEmailRes = await request(app.getHttpServer())
+          .post("/api/v1/identity/invites")
+          .set("Authorization", `Bearer ${principalAToken}`)
+          .send({ roleId: teacherRole.id, email: `brand-new-${tag}@alpha.com` })
+          .expect(201);
+
+        expect(Object.keys(existingEmailRes.body).sort()).toEqual([
+          "email",
+          "expiresAt",
+          "message",
+        ]);
+        expect(Object.keys(newEmailRes.body).sort()).toEqual(["email", "expiresAt", "message"]);
+        expect(newEmailRes.body.message).toBe(existingEmailRes.body.message);
+        expect(existingEmailRes.body.message).toBe(
+          "If eligible, an invitation has been dispatched.",
+        );
+
+        // 3. Validation parity assertions (400, VALIDATION_ERROR, invalidParams)
+        const invalidCalls = [
+          () =>
+            request(app.getHttpServer())
+              .post("/api/v1/identity/roles")
+              .set("Authorization", `Bearer ${principalAToken}`)
+              .send({ name: "A", slug: "INVALID SLUG", permissionCodes: [] }),
+          () =>
+            request(app.getHttpServer())
+              .put(`/api/v1/identity/roles/${roleId}`)
+              .set("Authorization", `Bearer ${principalAToken}`)
+              .send({ name: "A", expectedUpdatedAt: "not-a-date" }),
+          () =>
+            request(app.getHttpServer())
+              .post("/api/v1/identity/roles/assign")
+              .set("Authorization", `Bearer ${principalAToken}`)
+              .send({ userId: "bad-uuid", roleId: "bad-uuid" }),
+          () =>
+            request(app.getHttpServer())
+              .get("/api/v1/identity/users?limit=500")
+              .set("Authorization", `Bearer ${principalAToken}`),
+          () =>
+            request(app.getHttpServer())
+              .post("/api/v1/identity/invites")
+              .set("Authorization", `Bearer ${principalAToken}`)
+              .send({ roleId: "bad-uuid", email: "not-an-email" }),
+        ];
+
+        for (const makeReq of invalidCalls) {
+          const invalidRes = await makeReq();
+          expect(invalidRes.status).toBe(400);
+          expect(invalidRes.body.code).toBe("VALIDATION_ERROR");
+          expect(invalidRes.body.detail).toBe("Validation failed");
+          expect(Array.isArray(invalidRes.body.invalidParams)).toBe(true);
+          expect(invalidRes.body.invalidParams.length).toBeGreaterThan(0);
+          expect(invalidRes.body.invalidParams[0]).toEqual({
+            name: expect.any(String),
+            reason: expect.any(String),
+          });
+        }
+      } finally {
+        await prisma.schoolInvite.deleteMany({ where: { schoolId: schoolAId } });
+        await prisma.rolePermission.deleteMany({ where: { schoolId: schoolAId, roleId } });
+        await prisma.role.deleteMany({ where: { id: roleId } });
+      }
+    });
   });
 });

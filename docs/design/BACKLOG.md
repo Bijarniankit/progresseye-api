@@ -142,7 +142,7 @@ Deferred maintenance chores and dependency upgrades scheduled for execution at t
 - **Context**: In Phase 13b-2, mandatory 2FA enrollment is derived at guard-level from sensitive permissions (`SENSITIVE_PERMISSIONS`), covering `platform_admin`, `principal`, and `accountant`.
 - **Checklist Item**:
   - Revisit the list of roles and permissions mandating two-factor authentication as subsequent domain modules (e.g. examination management, student medical and counseling records, payroll) are introduced in later phases.
-  - Extend `SENSITIVE_PERMISSIONS` (e.g. `finance.payment.record`, `people.student.write`, `people.staff.write`, `identity.user.read`, `identity.audit.read`) when revisiting this list.
+  - Extend `SENSITIVE_PERMISSIONS` (e.g. `finance.payment.record`, `people.student.write`, `people.staff.write`, `identity.audit.read`; `identity.user.read` was added in Phase 14c-0) when revisiting this list.
   - Evaluate whether additional administrative roles (such as `exam_coordinator` or HR personnel) should require mandatory 2FA enrollment upon joining or role assignment.
 
 ### 24. Refuse `POST /api/v1/auth/2fa/disable` for Roles Requiring 2FA
@@ -215,6 +215,26 @@ Deferred maintenance chores and dependency upgrades scheduled for execution at t
 - **Context**: `RoleService.assignRole` and `RoleService.createStaffInvite` include `blockedPermissions` (from the target role's permission set) on `403 PRIVILEGE_ESCALATION_PREVENTED`.
 - **Checklist Item**:
   - Consider omitting `blockedPermissions` on `assignRole` and `createStaffInvite` unless the actor holds `identity.role.read`.
+
+### 38. Narrow `FOR UPDATE` Row Lock in RBAC Mutations to Admin-Role Holders Only
+- **Context**: `RoleService.updateRole`, `deleteRole`, and `unassignRole` currently lock all active `users` rows in the school (`SELECT id FROM users WHERE school_id = ... AND is_active = true ORDER BY id FOR UPDATE`) inside `withTenant` to guard against last-admin removal. Under high concurrency, locking every active user row can block concurrent logins/user updates in the school.
+- **Checklist Item**:
+  - Restrict the `FOR UPDATE` lock to users holding admin-equivalent roles (or serialize via a school-level advisory lock / dedicated admin-count lock row) once admin role resolution is unified.
+
+### 39. Logging Policy Note (`pinoHttp` `redact` vs Response Body Non-Logging)
+- **Context**: `src/app.module.ts` configures `pinoHttp` with explicit request-body `redact` paths (`req.headers.authorization`, `req.headers.cookie`, `req.body.password`, etc.) and omits a custom `serializers` override so `pino-http` uses its default metadata-only serializers (logging method/url/headers/statusCode, never response bodies). Request body `redact` entries only take effect if request bodies are logged.
+- **Checklist Item**:
+  - Keep response body logging disabled across `pinoHttp` and interceptors, and periodically verify no custom `serializers.res` or interceptor logs `res.body` or raw DTO payloads.
+
+### 40. Timing Parity Between Existing-User and New-Invite Paths on `POST /api/v1/identity/invites`
+- **Context**: `RoleService.createStaffInvite` returns an identical JSON body (`{ email, expiresAt, message }`) for existing users and new invitations, but skips `schoolInvite.create` and email dispatch when the user already exists, leaving an observable timing difference.
+- **Checklist Item**:
+  - Once BACKLOG 27 moves invite email dispatch to an outbox/queue inside the transaction (or add dummy DB/crypto work if strict timing parity is required for admin-only `tenancy.invite.create`), bring latency of both branches closer together.
+
+### 41. Add Pending Invites List Endpoint for Revocation UI (Depends on Anti-Enumeration Invite Response)
+- **Context**: `POST /api/v1/identity/invites` no longer returns `invite.id` in the creation response to preserve non-enumeration across existing vs new accounts. When implementing BACKLOG 25 (`tenancy.invite.revoke`), admins will need a way to discover pending invite IDs.
+- **Checklist Item**:
+  - Add a paginated pending-invites list endpoint (e.g., `GET /api/v1/identity/invites`) guarded by `tenancy.invite.read` (or equivalent) before wiring the invite revocation workflow.
 
 
 

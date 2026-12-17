@@ -14,6 +14,7 @@ exports[`Route Permission Coverage (Phase 13) should match committed routes snap
   "GET    /api/v1/identity/permissions                  RoleController.listPermissions                RBAC: identity.role.read",
   "GET    /api/v1/identity/roles                        RoleController.getRoles                       RBAC: identity.role.read",
   "GET    /api/v1/identity/roles/:id                    RoleController.getRole                        RBAC: identity.role.read",
+  "GET    /api/v1/identity/users                        RoleController.getUsers                       RBAC: identity.user.read",
   "GET    /api/v1/identity/users/me/effective-permissions RoleController.getEffectivePermissionsForMe   AUTH: Returns effective permissions and role slugs for current authenticated user",
   "GET    /api/v1/platform/schools                      PlatformSchoolController.listSchools                    RBAC: platform.school.read",
   "POST   /api/v1/auth/2fa/disable                      AuthController.disable2Fa                     AUTH: Authenticated user two-factor disablement",
