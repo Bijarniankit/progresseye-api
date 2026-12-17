@@ -158,6 +158,30 @@ describe("RoleService", () => {
       expect(mockPrisma.withTenant).not.toHaveBeenCalled();
     });
 
+    it("should reuse provided txClient without opening a second withTenant transaction", async () => {
+      mockCache.get.mockResolvedValue(null);
+      const mockTx = {
+        user: {
+          findFirst: jest.fn().mockResolvedValue({
+            id: actorUserId,
+            userRoles: [
+              {
+                role: {
+                  deletedAt: null,
+                  rolePermissions: [{ permission: { code: "identity.role.read" } }],
+                },
+              },
+            ],
+          }),
+        },
+      } as any;
+
+      const perms = await service.getEffectivePermissions(schoolId, actorUserId, mockTx);
+      expect(perms).toEqual(["identity.role.read"]);
+      expect(mockPrisma.withTenant).not.toHaveBeenCalled();
+      expect(mockTx.user.findFirst).toHaveBeenCalled();
+    });
+
     it("should query database on cache miss and store in cache", async () => {
       mockCache.get.mockResolvedValue(null);
       mockPrisma.user.findFirst.mockResolvedValue({
@@ -592,8 +616,41 @@ describe("RoleService", () => {
         { ip: "127.0.0.1" },
       );
 
-      expect(res.message).toContain("If eligible, an invitation has been dispatched.");
+      expect(Object.keys(res).sort()).toEqual(["email", "expiresAt", "message"]);
+      expect(res.message).toBe("If eligible, an invitation has been dispatched.");
       expect(mockPrisma.schoolInvite.create).not.toHaveBeenCalled();
+    });
+
+    it("should return identical key set and message for new vs existing email on staff invite", async () => {
+      mockPrisma.role.findFirst.mockResolvedValue({
+        id: "role-teacher",
+        slug: "teacher",
+        name: "Teacher",
+        rolePermissions: [{ permission: { code: "identity.role.read" } }],
+      });
+      mockCache.get.mockResolvedValue(["identity.role.read"]);
+      mockPrisma.school.findFirst.mockResolvedValue({ id: schoolId, name: "Greenwood Academy" });
+
+      mockPrisma.user.findFirst.mockResolvedValueOnce({ id: "existing-user" });
+      const existingRes = await service.createStaffInvite(
+        schoolId,
+        actorUserId,
+        { email: "existing@example.com", roleId: "role-teacher" },
+        { ip: "127.0.0.1" },
+      );
+
+      mockPrisma.user.findFirst.mockResolvedValueOnce(null);
+      mockPrisma.schoolInvite.create.mockResolvedValue({ id: "invite-789" });
+      const newRes = await service.createStaffInvite(
+        schoolId,
+        actorUserId,
+        { email: "newuser@example.com", roleId: "role-teacher" },
+        { ip: "127.0.0.1" },
+      );
+
+      expect(Object.keys(existingRes).sort()).toEqual(["email", "expiresAt", "message"]);
+      expect(Object.keys(newRes).sort()).toEqual(Object.keys(existingRes).sort());
+      expect(newRes.message).toBe(existingRes.message);
     });
 
     it("should create staff invite, send email, and log audit event for valid invitation", async () => {
@@ -620,7 +677,8 @@ describe("RoleService", () => {
         { ip: "127.0.0.1" },
       );
 
-      expect(res.message).toContain("Invitation successfully dispatched.");
+      expect(Object.keys(res).sort()).toEqual(["email", "expiresAt", "message"]);
+      expect(res.message).toBe("If eligible, an invitation has been dispatched.");
       expect(mockPrisma.schoolInvite.create).toHaveBeenCalled();
       expect(mockEmailNotification.sendInviteEmail).toHaveBeenCalledWith(
         "teacher@example.com",
@@ -740,7 +798,41 @@ describe("RoleService", () => {
     });
   });
 
-  describe("getUsers()", () => {
+  describe("getUsers() & catalog/list DTO projections", () => {
+    it("listPermissions should select only code, module, and description without id or createdAt", async () => {
+      mockPrisma.permission.findMany.mockResolvedValue([
+        { code: "identity.role.read", module: "identity", description: "Read roles" },
+      ]);
+      const perms = await service.listPermissions();
+      expect(mockPrisma.permission.findMany).toHaveBeenCalledWith({
+        select: { code: true, module: true, description: true },
+        orderBy: [{ module: "asc" }, { code: "asc" }],
+      });
+      expect(perms).toEqual([
+        { code: "identity.role.read", module: "identity", description: "Read roles" },
+      ]);
+    });
+
+    it("getRoles should include updatedAt alongside createdAt on each role list item", async () => {
+      const createdAt = new Date("2026-12-17T08:00:00.000Z");
+      const updatedAt = new Date("2026-12-17T09:00:00.000Z");
+      mockPrisma.role.findMany.mockResolvedValue([
+        {
+          id: "role-1",
+          name: "Principal",
+          slug: "principal",
+          description: null,
+          isSystem: true,
+          createdAt,
+          updatedAt,
+          rolePermissions: [{ permission: { code: "identity.role.read" } }],
+          _count: { rolePermissions: 1, userRoles: 1 },
+        },
+      ]);
+      const roles = await service.getRoles(schoolId);
+      expect(roles[0]?.updatedAt).toEqual(updatedAt);
+    });
+
     it("should return allowlisted fields, exclude soft-deleted roles, and count both active and inactive users", async () => {
       const created1 = new Date("2026-12-17T08:00:00.000Z");
       const created2 = new Date("2026-12-17T07:00:00.000Z");

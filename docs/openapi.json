@@ -2340,11 +2340,6 @@
       "PermissionCatalogItemDto": {
         "type": "object",
         "properties": {
-          "id": {
-            "type": "string",
-            "format": "uuid",
-            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-          },
           "code": {
             "type": "string"
           },
@@ -2357,17 +2352,12 @@
             "items": {
               "type": "string"
             }
-          },
-          "createdAt": {
-            "type": "string"
           }
         },
         "required": [
-          "id",
           "code",
           "module",
-          "description",
-          "createdAt"
+          "description"
         ]
       },
       "RoleListItemDto": {
@@ -2409,6 +2399,9 @@
           },
           "createdAt": {
             "type": "string"
+          },
+          "updatedAt": {
+            "type": "string"
           }
         },
         "required": [
@@ -2420,7 +2413,8 @@
           "permissionsCount",
           "usersCount",
           "requires2Fa",
-          "createdAt"
+          "createdAt",
+          "updatedAt"
         ]
       },
       "RoleDetailDto": {
@@ -2818,19 +2812,6 @@
       "StaffInviteResponseDto": {
         "type": "object",
         "properties": {
-          "id": {
-            "type": "string",
-            "format": "uuid",
-            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-          },
-          "schoolId": {
-            "type": "string",
-            "format": "uuid",
-            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-          },
-          "roleSlug": {
-            "type": "string"
-          },
           "email": {
             "type": "string",
             "format": "email",

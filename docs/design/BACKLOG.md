@@ -216,6 +216,16 @@ Deferred maintenance chores and dependency upgrades scheduled for execution at t
 - **Checklist Item**:
   - Consider omitting `blockedPermissions` on `assignRole` and `createStaffInvite` unless the actor holds `identity.role.read`.
 
+### 38. Narrow `FOR UPDATE` Row Lock in RBAC Mutations to Admin-Role Holders Only
+- **Context**: `RoleService.updateRole`, `deleteRole`, and `unassignRole` currently lock all active `users` rows in the school (`SELECT id FROM users WHERE school_id = ... AND is_active = true ORDER BY id FOR UPDATE`) inside `withTenant` to guard against last-admin removal. Under high concurrency, locking every active user row can block concurrent logins/user updates in the school.
+- **Checklist Item**:
+  - Restrict the `FOR UPDATE` lock to users holding admin-equivalent roles (or serialize via a school-level advisory lock / dedicated admin-count lock row) once admin role resolution is unified.
+
+### 39. Logging Policy Note (`pinoHttp` `redact` vs Response Body Non-Logging)
+- **Context**: `src/app.module.ts` configures `pinoHttp` with explicit request-body `redact` paths (`req.headers.authorization`, `req.headers.cookie`, `req.body.password`, etc.) and omits a custom `serializers` override so `pino-http` uses its default metadata-only serializers (logging method/url/headers/statusCode, never response bodies). Request body `redact` entries only take effect if request bodies are logged.
+- **Checklist Item**:
+  - Keep response body logging disabled across `pinoHttp` and interceptors, and periodically verify no custom `serializers.res` or interceptor logs `res.body` or raw DTO payloads.
+
 
 
 

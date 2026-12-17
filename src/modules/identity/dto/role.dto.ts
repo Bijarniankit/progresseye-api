@@ -63,11 +63,9 @@ export const EnabledFeaturesResponseSchema = z.object({
 export class EnabledFeaturesResponseDto extends createZodDto(EnabledFeaturesResponseSchema) {}
 
 export const PermissionCatalogItemSchema = z.object({
-  id: z.string().uuid(),
   code: z.string(),
   module: z.string(),
   description: z.string().nullable(),
-  createdAt: z.string(),
 });
 
 export class PermissionCatalogItemDto extends createZodDto(PermissionCatalogItemSchema) {}
@@ -82,6 +80,7 @@ export const RoleListItemSchema = z.object({
   usersCount: z.number().int(),
   requires2Fa: z.boolean(),
   createdAt: z.string(),
+  updatedAt: z.string(),
 });
 
 export class RoleListItemDto extends createZodDto(RoleListItemSchema) {}

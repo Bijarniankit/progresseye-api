@@ -20,9 +20,6 @@ export const JoinInviteSchema = z.object({
 export class JoinInviteDto extends createZodDto(JoinInviteSchema) {}
 
 export const StaffInviteResponseSchema = z.object({
-  id: z.string().uuid().optional(),
-  schoolId: z.string().uuid().optional(),
-  roleSlug: z.string().optional(),
   email: z.string().email(),
   expiresAt: z.string(),
   message: z.string(),

@@ -522,7 +522,8 @@ describe("Phase 13b-2: School Invites & Onboarding E2E Suite", () => {
         })
         .expect(201);
 
-      expect(res.body.message).toContain("Invitation successfully dispatched.");
+      expect(res.body.message).toBe("If eligible, an invitation has been dispatched.");
+      expect(Object.keys(res.body).sort()).toEqual(["email", "expiresAt", "message"]);
       expect(capturedTeacherCompoundToken).toBeDefined();
       expect(capturedTeacherCompoundToken).toContain(`${schoolAId}.`);
 
