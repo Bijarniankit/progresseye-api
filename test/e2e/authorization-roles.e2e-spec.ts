@@ -2454,7 +2454,7 @@ describe("Phase 13a: Authorization & Role Designer E2E Suite", () => {
           {
             id: activeUserId,
             schoolId: schoolAId,
-            email: `active_${tag}@alpha.com`,
+            email: `targetactive_${tag}@alpha.com`,
             firstName: "ActiveTarget",
             lastName: "Tester",
             isActive: true,
@@ -2501,7 +2501,7 @@ describe("Phase 13a: Authorization & Role Designer E2E Suite", () => {
 
       try {
         const activeLookup = await request(app.getHttpServer())
-          .get(`/api/v1/identity/users?search=${encodeURIComponent(`active_${tag}`)}`)
+          .get(`/api/v1/identity/users?search=${encodeURIComponent(`targetactive_${tag}`)}`)
           .set("Authorization", `Bearer ${principalAToken}`)
           .expect(200);
         expect(activeLookup.body.total).toBe(1);
