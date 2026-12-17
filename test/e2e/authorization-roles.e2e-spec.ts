@@ -28,6 +28,7 @@ describe("Phase 13a: Authorization & Role Designer E2E Suite", () => {
   let totpService: TotpService;
   let redisService: RedisService;
   let dbAvailable = false;
+  const capturedLogs: string[] = [];
 
   const schoolAId = uuidv7();
   const schoolBId = uuidv7();
@@ -45,6 +46,14 @@ describe("Phase 13a: Authorization & Role Designer E2E Suite", () => {
   const rawPassword = "Password12345!";
 
   beforeAll(async () => {
+    (globalThis as unknown as { __PINO_TEST_STREAM__: Writable }).__PINO_TEST_STREAM__ =
+      new Writable({
+        write(chunk, _enc, cb) {
+          capturedLogs.push(chunk.toString());
+          cb();
+        },
+      });
+
     const moduleFixture: TestingModule = await Test.createTestingModule({
       imports: [AppModule],
     }).compile();
@@ -249,6 +258,7 @@ describe("Phase 13a: Authorization & Role Designer E2E Suite", () => {
   });
 
   afterAll(async () => {
+    delete (globalThis as unknown as { __PINO_TEST_STREAM__?: Writable }).__PINO_TEST_STREAM__;
     if (app) await app.close();
     if (prisma) await prisma.$disconnect();
   });
@@ -2616,7 +2626,66 @@ describe("Phase 13a: Authorization & Role Designer E2E Suite", () => {
       }
     });
 
-    it("PUT /identity/roles/:id and POST /identity/roles/unassign concurrent execution completes without deadlock", async () => {
+    it("non-UUID roleId: returns 404 NOT_FOUND on GET/PUT/DELETE/clone and 400 VALIDATION_ERROR on assign/unassign (never 500)", async () => {
+      if (!dbAvailable) {
+        if (process.env.CI) throw new Error("Database is required in CI");
+        return;
+      }
+
+      const [getRes, cloneRes, putRes, deleteRes, assignRes, unassignRes] = await Promise.all([
+        request(app.getHttpServer())
+          .get("/api/v1/identity/roles/not-a-uuid")
+          .set("Authorization", `Bearer ${principalAToken}`),
+        request(app.getHttpServer())
+          .post("/api/v1/identity/roles/not-a-uuid/clone")
+          .set("Authorization", `Bearer ${principalAToken}`)
+          .send({ name: "Clone", slug: "clone-non-uuid" }),
+        request(app.getHttpServer())
+          .put("/api/v1/identity/roles/not-a-uuid")
+          .set("Authorization", `Bearer ${principalAToken}`)
+          .send({ name: "Update Non UUID" }),
+        request(app.getHttpServer())
+          .delete("/api/v1/identity/roles/not-a-uuid")
+          .set("Authorization", `Bearer ${principalAToken}`),
+        request(app.getHttpServer())
+          .post("/api/v1/identity/roles/assign")
+          .set("Authorization", `Bearer ${principalAToken}`)
+          .send({ userId: teacherAId, roleId: "not-a-uuid" }),
+        request(app.getHttpServer())
+          .post("/api/v1/identity/roles/unassign")
+          .set("Authorization", `Bearer ${principalAToken}`)
+          .send({ userId: teacherAId, roleId: "not-a-uuid" }),
+      ]);
+
+      expect(getRes.status).toBe(404);
+      expect(getRes.body.code).toBe("NOT_FOUND");
+      expect(cloneRes.status).toBe(404);
+      expect(cloneRes.body.code).toBe("NOT_FOUND");
+      expect(putRes.status).toBe(404);
+      expect(putRes.body.code).toBe("NOT_FOUND");
+      expect(deleteRes.status).toBe(404);
+      expect(deleteRes.body.code).toBe("NOT_FOUND");
+      expect(assignRes.status).toBe(400);
+      expect(assignRes.body.code).toBe("VALIDATION_ERROR");
+      expect(unassignRes.status).toBe(400);
+      expect(unassignRes.body.code).toBe("VALIDATION_ERROR");
+
+      // Direct service calls with non-UUID roleId also throw 404 NotFoundException rather than 500
+      await expect(
+        roleService.assignRole(schoolAId, principalAId, {
+          userId: teacherAId,
+          roleId: "not-a-uuid",
+        }),
+      ).rejects.toThrow("Role not found");
+      await expect(
+        roleService.unassignRole(schoolAId, principalAId, {
+          userId: teacherAId,
+          roleId: "not-a-uuid",
+        }),
+      ).rejects.toThrow("Role not found");
+    });
+
+    it("concurrent lock order: 20 iterations of (updateRole vs unassignRole) and (deactivateUser vs updateRole) never 500 or emit 40P01 deadlock", async () => {
       if (!dbAvailable) {
         if (process.env.CI) throw new Error("Database is required in CI");
         return;
@@ -2634,44 +2703,88 @@ describe("Phase 13a: Authorization & Role Designer E2E Suite", () => {
         .expect(201);
       const roleId = created.body.id;
 
-      await prisma.userRole.upsert({
-        where: {
-          schoolId_userId_roleId: {
-            schoolId: schoolAId,
-            userId: teacherAId,
-            roleId,
-          },
+      const tempUserId = uuidv7();
+      await prisma.user.create({
+        data: {
+          id: tempUserId,
+          schoolId: schoolAId,
+          email: `lock-loop-${tag}@alpha.com`,
+          firstName: "Lock",
+          lastName: "Tester",
+          isActive: true,
         },
-        update: {},
-        create: { schoolId: schoolAId, userId: teacherAId, roleId },
       });
+
+      await prisma.userRole.create({
+        data: { schoolId: schoolAId, userId: teacherAId, roleId },
+      });
+
+      const logStartIdx = capturedLogs.length;
+      const allowedStatuses = new Set([200, 400, 403, 409]);
 
       try {
         if (!app.getHttpServer().listening) {
           await app.listen(0, "127.0.0.1");
         }
-        const [updateRes, unassignRes] = await Promise.all([
-          request(app.getHttpServer())
-            .put(`/api/v1/identity/roles/${roleId}`)
-            .set("Authorization", `Bearer ${principalAToken}`)
-            .send({
-              name: "Lock Order Role Updated",
-              permissionCodes: ["identity.role.read"],
-            }),
-          request(app.getHttpServer())
-            .post("/api/v1/identity/roles/unassign")
-            .set("Authorization", `Bearer ${principalAToken}`)
-            .send({ userId: teacherAId, roleId }),
-        ]);
 
-        expect(updateRes.status).toBe(200);
-        expect([200, 201]).toContain(unassignRes.status);
+        for (let i = 0; i < 20; i++) {
+          await prisma.userRole.upsert({
+            where: {
+              schoolId_userId_roleId: {
+                schoolId: schoolAId,
+                userId: teacherAId,
+                roleId,
+              },
+            },
+            update: {},
+            create: { schoolId: schoolAId, userId: teacherAId, roleId },
+          });
+          await prisma.user.update({
+            where: { id: tempUserId },
+            data: { isActive: true },
+          });
+
+          const [updateRes1, unassignRes, updateRes2, deactivateRes] = await Promise.all([
+            request(app.getHttpServer())
+              .put(`/api/v1/identity/roles/${roleId}`)
+              .set("Authorization", `Bearer ${principalAToken}`)
+              .send({
+                name: `Lock Order Unassign ${i}`,
+                permissionCodes: ["identity.role.read"],
+              }),
+            request(app.getHttpServer())
+              .post("/api/v1/identity/roles/unassign")
+              .set("Authorization", `Bearer ${principalAToken}`)
+              .send({ userId: teacherAId, roleId }),
+            request(app.getHttpServer())
+              .put(`/api/v1/identity/roles/${roleId}`)
+              .set("Authorization", `Bearer ${principalAToken}`)
+              .send({
+                name: `Lock Order Deactivate ${i}`,
+                permissionCodes: ["identity.role.read"],
+              }),
+            request(app.getHttpServer())
+              .post(`/api/v1/identity/users/${tempUserId}/deactivate`)
+              .set("Authorization", `Bearer ${principalAToken}`),
+          ]);
+
+          for (const res of [updateRes1, unassignRes, updateRes2, deactivateRes]) {
+            expect(res.status).not.toBe(500);
+            expect(allowedStatuses.has(res.status)).toBe(true);
+            expect(JSON.stringify(res.body)).not.toContain("40P01");
+          }
+        }
+
+        const recentLogs = capturedLogs.slice(logStartIdx).join("\n");
+        expect(recentLogs).not.toContain("40P01");
+        expect(recentLogs.toLowerCase()).not.toContain("deadlock detected");
       } finally {
         await prisma.userRole.deleteMany({ where: { schoolId: schoolAId, roleId } });
+        await prisma.user.deleteMany({ where: { id: tempUserId } });
         await prisma.rolePermission.deleteMany({ where: { schoolId: schoolAId, roleId } });
         await prisma.role.deleteMany({ where: { id: roleId } });
       }
-    });
+    }, 30000);
 
     it("Identity DTOs: preserves 400 VALIDATION_ERROR invalidParams parity, omits id/createdAt on permissions catalog, includes updatedAt on roles list, and matches non-enumerating invite responses", async () => {
       if (!dbAvailable) {

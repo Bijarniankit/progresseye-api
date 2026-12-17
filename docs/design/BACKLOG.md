@@ -226,6 +226,16 @@ Deferred maintenance chores and dependency upgrades scheduled for execution at t
 - **Checklist Item**:
   - Keep response body logging disabled across `pinoHttp` and interceptors, and periodically verify no custom `serializers.res` or interceptor logs `res.body` or raw DTO payloads.
 
+### 40. Timing Parity Between Existing-User and New-Invite Paths on `POST /api/v1/identity/invites`
+- **Context**: `RoleService.createStaffInvite` returns an identical JSON body (`{ email, expiresAt, message }`) for existing users and new invitations, but skips `schoolInvite.create` and email dispatch when the user already exists, leaving an observable timing difference.
+- **Checklist Item**:
+  - Once BACKLOG 27 moves invite email dispatch to an outbox/queue inside the transaction (or add dummy DB/crypto work if strict timing parity is required for admin-only `tenancy.invite.create`), bring latency of both branches closer together.
+
+### 41. Add Pending Invites List Endpoint for Revocation UI (Depends on Anti-Enumeration Invite Response)
+- **Context**: `POST /api/v1/identity/invites` no longer returns `invite.id` in the creation response to preserve non-enumeration across existing vs new accounts. When implementing BACKLOG 25 (`tenancy.invite.revoke`), admins will need a way to discover pending invite IDs.
+- **Checklist Item**:
+  - Add a paginated pending-invites list endpoint (e.g., `GET /api/v1/identity/invites`) guarded by `tenancy.invite.read` (or equivalent) before wiring the invite revocation workflow.
+
 
 
 

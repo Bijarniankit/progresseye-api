@@ -34,6 +34,8 @@ import type {
 import { AuthEmailNotificationService } from "../infra/auth-email-notification.service";
 import { SessionRepository } from "../infra/session.repository";
 
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 const ADMIN_REQUIRED_PERMISSIONS = ["identity.role.assign", "tenancy.school.update"];
 const CATALOG_PERMISSION_CODES = new Set(PERMISSIONS_CATALOG.map((p) => p.code));
 const MAX_BLOCKED_PERMISSIONS = 50;
@@ -194,14 +196,15 @@ export class RoleService {
     schoolId: string,
     roleId: string,
   ): Promise<void> {
-    if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(roleId)) {
-      await tx.$queryRaw`
-        SELECT id
-        FROM roles
-        WHERE id = ${roleId}::uuid AND school_id = ${schoolId}::uuid AND deleted_at IS NULL
-        FOR UPDATE
-      `;
+    if (!UUID_REGEX.test(roleId)) {
+      throw new NotFoundException("Role not found");
     }
+    await tx.$queryRaw`
+      SELECT id
+      FROM roles
+      WHERE id = ${roleId}::uuid AND school_id = ${schoolId}::uuid AND deleted_at IS NULL
+      FOR UPDATE
+    `;
   }
 
   /**
@@ -516,6 +519,9 @@ export class RoleService {
    * Retrieves full details for a single role including its assigned permissions.
    */
   async getRole(schoolId: string, roleId: string) {
+    if (!UUID_REGEX.test(roleId)) {
+      throw new NotFoundException("Role not found");
+    }
     return this.prisma.withTenant(schoolId, async (tx) => {
       const role = await tx.role.findFirst({
         where: { id: roleId, schoolId, deletedAt: null },
@@ -958,14 +964,15 @@ export class RoleService {
         });
       }
 
-      if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(dto.userId)) {
-        await tx.$queryRaw`
-          SELECT id
-          FROM users
-          WHERE id = ${dto.userId}::uuid AND school_id = ${schoolId}::uuid AND deleted_at IS NULL
-          FOR UPDATE
-        `;
+      if (!UUID_REGEX.test(dto.userId)) {
+        throw new NotFoundException("Target user not found in this school");
       }
+      await tx.$queryRaw`
+        SELECT id
+        FROM users
+        WHERE id = ${dto.userId}::uuid AND school_id = ${schoolId}::uuid AND deleted_at IS NULL
+        FOR UPDATE
+      `;
 
       const user = await tx.user.findFirst({
         where: { id: dto.userId, schoolId, deletedAt: null },
@@ -1021,6 +1028,9 @@ export class RoleService {
    * Acquires locks in canonical order: role row first, then active user rows.
    */
   async unassignRole(schoolId: string, actorUserId: string, dto: AssignRoleDto) {
+    if (!UUID_REGEX.test(dto.userId)) {
+      throw new NotFoundException("Target user not found in this school");
+    }
     return this.prisma.withTenant(schoolId, async (tx) => {
       await this.lockRoleForUpdate(tx, schoolId, dto.roleId);
 
@@ -1094,6 +1104,9 @@ export class RoleService {
    * Acquires locks in canonical order: role rows (FOR SHARE) first, then active user rows (FOR UPDATE).
    */
   async deactivateUser(schoolId: string, actorUserId: string, targetUserId: string) {
+    if (!UUID_REGEX.test(targetUserId)) {
+      throw new NotFoundException("Target user not found in this school");
+    }
     return this.prisma.withTenant(schoolId, async (tx) => {
       // Lock tenant role rows before locking user rows to preserve roles-then-users lock order
       await tx.$queryRaw`SELECT id FROM roles WHERE school_id = ${schoolId}::uuid AND deleted_at IS NULL ORDER BY id FOR SHARE`;

@@ -24,6 +24,14 @@ describe("RoleService", () => {
   const schoolId = "11111111-1111-4111-8111-111111111111";
   const actorUserId = "22222222-2222-4222-8222-222222222222";
   const targetUserId = "33333333-3333-4333-8333-333333333333";
+  const ownRoleId = "44444444-4444-4111-8111-444444444401";
+  const targetRoleId = "44444444-4444-4111-8111-444444444402";
+  const principalRoleId = "44444444-4444-4111-8111-444444444403";
+  const customAdminId = "44444444-4444-4111-8111-444444444404";
+  const customAdminRoleId = "44444444-4444-4111-8111-444444444405";
+  const customTeacherId = "44444444-4444-4111-8111-444444444406";
+  const role1Id = "44444444-4444-4111-8111-444444444407";
+  const customRole1Id = "44444444-4444-4111-8111-444444444408";
 
   beforeEach(() => {
     mockCache = {
@@ -233,24 +241,24 @@ describe("RoleService", () => {
       await expect(
         service.assignRole(schoolId, actorUserId, {
           userId: actorUserId,
-          roleId: "any-role-id",
+          roleId: role1Id,
         }),
       ).rejects.toThrow(ForbiddenException);
     });
 
     it("should reject editing actor's own assigned role", async () => {
       mockPrisma.role.findFirst.mockResolvedValue({
-        id: "own-role-id",
+        id: ownRoleId,
         schoolId,
         name: "Custom Teacher",
         isSystem: false,
         rolePermissions: [],
       });
 
-      mockPrisma.userRole.findMany.mockResolvedValue([{ roleId: "own-role-id" }]);
+      mockPrisma.userRole.findMany.mockResolvedValue([{ roleId: ownRoleId }]);
 
       await expect(
-        service.updateRole(schoolId, actorUserId, "own-role-id", {
+        service.updateRole(schoolId, actorUserId, ownRoleId, {
           name: "Hacked Role",
         }),
       ).rejects.toThrow(ForbiddenException);
@@ -260,7 +268,7 @@ describe("RoleService", () => {
       mockCache.get.mockResolvedValue(["identity.role.read"]); // Actor only has read
 
       mockPrisma.role.findFirst.mockResolvedValue({
-        id: "target-role-id",
+        id: targetRoleId,
         schoolId,
         name: "Admin Role",
         isSystem: false,
@@ -270,7 +278,7 @@ describe("RoleService", () => {
       await expect(
         service.assignRole(schoolId, actorUserId, {
           userId: targetUserId,
-          roleId: "target-role-id",
+          roleId: targetRoleId,
         }),
       ).rejects.toThrow(ForbiddenException);
     });
@@ -279,7 +287,7 @@ describe("RoleService", () => {
   describe("Last-Admin Lockout Guard", () => {
     it("should prevent unassigning the last active admin of the school", async () => {
       mockPrisma.role.findFirst.mockResolvedValue({
-        id: "principal-role-id",
+        id: principalRoleId,
         slug: "principal",
         name: "Principal",
         isSystem: true,
@@ -292,7 +300,7 @@ describe("RoleService", () => {
       // Exactly 1 active admin exists in school
       mockPrisma.role.findMany.mockResolvedValue([
         {
-          id: "principal-role-id",
+          id: principalRoleId,
           slug: "principal",
           rolePermissions: [
             { permission: { code: "identity.role.assign" } },
@@ -306,14 +314,14 @@ describe("RoleService", () => {
       await expect(
         service.unassignRole(schoolId, actorUserId, {
           userId: targetUserId,
-          roleId: "principal-role-id",
+          roleId: principalRoleId,
         }),
       ).rejects.toThrow(BadRequestException);
     });
 
     it("should prevent updating an admin role to strip permissions when no other admin exists", async () => {
       mockPrisma.role.findFirst.mockResolvedValue({
-        id: "custom-admin-id",
+        id: customAdminId,
         slug: "custom-admin",
         name: "Custom Admin",
         isSystem: false,
@@ -337,7 +345,7 @@ describe("RoleService", () => {
       ]);
 
       await expect(
-        service.updateRole(schoolId, actorUserId, "custom-admin-id", {
+        service.updateRole(schoolId, actorUserId, customAdminId, {
           permissionCodes: ["identity.role.read"], // Stripping admin permissions
         }),
       ).rejects.toThrow(BadRequestException);
@@ -353,7 +361,7 @@ describe("RoleService", () => {
       // targetUserId is the only active admin
       mockPrisma.role.findMany.mockResolvedValue([
         {
-          id: "principal-role-id",
+          id: principalRoleId,
           slug: "principal",
           rolePermissions: [
             { permission: { code: "identity.role.assign" } },
@@ -370,7 +378,7 @@ describe("RoleService", () => {
 
     it("should prevent deleting an admin role when no other active admin exists", async () => {
       mockPrisma.role.findFirst.mockResolvedValue({
-        id: "custom-admin-role-id",
+        id: customAdminRoleId,
         slug: "custom-admin",
         name: "Custom Admin",
         isSystem: false,
@@ -383,16 +391,16 @@ describe("RoleService", () => {
       mockPrisma.userRole.findMany.mockResolvedValue([]); // 0 assigned users
       mockPrisma.role.findMany.mockResolvedValue([]); // No other admin roles
 
-      await expect(
-        service.deleteRole(schoolId, actorUserId, "custom-admin-role-id"),
-      ).rejects.toThrow(BadRequestException);
+      await expect(service.deleteRole(schoolId, actorUserId, customAdminRoleId)).rejects.toThrow(
+        BadRequestException,
+      );
     });
   });
 
   describe("Permission Cache Eviction on Mutations", () => {
     it("should evict cached permissions for assigned users on role delete", async () => {
       mockPrisma.role.findFirst.mockResolvedValue({
-        id: "custom-teacher-id",
+        id: customTeacherId,
         slug: "custom-teacher",
         name: "Custom Teacher",
         isSystem: false,
@@ -401,13 +409,13 @@ describe("RoleService", () => {
 
       mockPrisma.userRole.findMany.mockResolvedValue([{ userId: "user-1" }, { userId: "user-2" }]);
 
-      await service.deleteRole(schoolId, actorUserId, "custom-teacher-id");
+      await service.deleteRole(schoolId, actorUserId, customTeacherId);
       expect(mockCache.evictUsers).toHaveBeenCalledWith(schoolId, ["user-1", "user-2"]);
     });
 
     it("should evict cached permissions for target user on role assign and unassign", async () => {
       mockPrisma.role.findFirst.mockResolvedValue({
-        id: "role-1",
+        id: role1Id,
         name: "Viewer",
         slug: "viewer",
         isSystem: false,
@@ -424,14 +432,14 @@ describe("RoleService", () => {
       // 1. Assign
       await service.assignRole(schoolId, actorUserId, {
         userId: targetUserId,
-        roleId: "role-1",
+        roleId: role1Id,
       });
       expect(mockCache.evictUser).toHaveBeenCalledWith(schoolId, targetUserId);
 
       // 2. Unassign
       await service.unassignRole(schoolId, actorUserId, {
         userId: targetUserId,
-        roleId: "role-1",
+        roleId: role1Id,
       });
       expect(mockCache.evictUser).toHaveBeenCalledWith(schoolId, targetUserId);
     });
@@ -445,7 +453,7 @@ describe("RoleService", () => {
       // Another admin exists
       mockPrisma.role.findMany.mockResolvedValue([
         {
-          id: "principal-id",
+          id: principalRoleId,
           slug: "principal",
           rolePermissions: [],
         },
@@ -461,7 +469,7 @@ describe("RoleService", () => {
 
     it("should evict cached permissions for all users holding role on role permission update", async () => {
       mockPrisma.role.findFirst.mockResolvedValue({
-        id: "custom-role-1",
+        id: customRole1Id,
         name: "Custom Role",
         slug: "custom-role",
         isSystem: false,
@@ -473,7 +481,7 @@ describe("RoleService", () => {
 
       mockCache.get.mockResolvedValue(["identity.role.read", "identity.role.create"]); // Actor perms
 
-      await service.updateRole(schoolId, actorUserId, "custom-role-1", {
+      await service.updateRole(schoolId, actorUserId, customRole1Id, {
         permissionCodes: ["identity.role.read", "identity.role.create"],
       });
 
@@ -728,10 +736,25 @@ describe("RoleService", () => {
   });
 
   describe("updateRole() optimistic concurrency & assignRole() deactivated user guard", () => {
+    it("should throw NotFoundException (404) for non-UUID roleId across updateRole, deleteRole, assignRole, and unassignRole", async () => {
+      await expect(
+        service.updateRole(schoolId, actorUserId, "not-a-uuid", { name: "X" }),
+      ).rejects.toThrow(NotFoundException);
+      await expect(service.deleteRole(schoolId, actorUserId, "not-a-uuid")).rejects.toThrow(
+        NotFoundException,
+      );
+      await expect(
+        service.assignRole(schoolId, actorUserId, { userId: targetUserId, roleId: "not-a-uuid" }),
+      ).rejects.toThrow(NotFoundException);
+      await expect(
+        service.unassignRole(schoolId, actorUserId, { userId: targetUserId, roleId: "not-a-uuid" }),
+      ).rejects.toThrow(NotFoundException);
+    });
+
     it("should throw ConflictException (409) when expectedUpdatedAt does not match updatedAt millisecond timestamp", async () => {
       const actualDate = new Date("2026-12-17T10:00:00.123Z");
       mockPrisma.role.findFirst.mockResolvedValue({
-        id: "custom-role-1",
+        id: customRole1Id,
         name: "Custom",
         slug: "custom",
         isSystem: false,
@@ -740,7 +763,7 @@ describe("RoleService", () => {
       });
 
       await expect(
-        service.updateRole(schoolId, actorUserId, "custom-role-1", {
+        service.updateRole(schoolId, actorUserId, customRole1Id, {
           name: "Renamed",
           expectedUpdatedAt: "2026-12-17T09:59:59.000Z",
         }),
@@ -751,7 +774,7 @@ describe("RoleService", () => {
       const actualDate = new Date("2026-12-17T10:00:00.123Z");
       mockPrisma.role.findFirst
         .mockResolvedValueOnce({
-          id: "custom-role-1",
+          id: customRole1Id,
           name: "Custom",
           slug: "custom",
           isSystem: false,
@@ -759,7 +782,7 @@ describe("RoleService", () => {
           rolePermissions: [{ permission: { code: "identity.role.read" } }],
         })
         .mockResolvedValueOnce({
-          id: "custom-role-1",
+          id: customRole1Id,
           name: "Custom Renamed",
           slug: "custom",
           description: null,
@@ -770,7 +793,7 @@ describe("RoleService", () => {
         });
       mockPrisma.userRole.findMany.mockResolvedValue([]);
 
-      const updated = await service.updateRole(schoolId, actorUserId, "custom-role-1", {
+      const updated = await service.updateRole(schoolId, actorUserId, customRole1Id, {
         name: "Custom Renamed",
         expectedUpdatedAt: "2026-12-17T10:00:00.123+00:00",
       });
@@ -779,7 +802,7 @@ describe("RoleService", () => {
 
     it("should reject assignRole for a deactivated user with BadRequestException", async () => {
       mockPrisma.role.findFirst.mockResolvedValue({
-        id: "role-1",
+        id: role1Id,
         name: "Teacher",
         slug: "teacher",
         isSystem: true,
@@ -793,7 +816,7 @@ describe("RoleService", () => {
       });
 
       await expect(
-        service.assignRole(schoolId, actorUserId, { userId: targetUserId, roleId: "role-1" }),
+        service.assignRole(schoolId, actorUserId, { userId: targetUserId, roleId: role1Id }),
       ).rejects.toThrow(BadRequestException);
     });
   });
