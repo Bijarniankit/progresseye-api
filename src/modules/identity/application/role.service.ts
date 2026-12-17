@@ -318,9 +318,9 @@ export class RoleService {
           WHERE u.school_id = ${schoolId}::uuid
             AND u.deleted_at IS NULL
             AND (
-              u.first_name ILIKE ${likePattern} ESCAPE '\'
-              OR u.last_name ILIKE ${likePattern} ESCAPE '\'
-              OR u.email::text ILIKE ${likePattern} ESCAPE '\'
+              u.first_name ILIKE ${likePattern} ESCAPE '\\'
+              OR u.last_name ILIKE ${likePattern} ESCAPE '\\'
+              OR u.email::text ILIKE ${likePattern} ESCAPE '\\'
             )
           ORDER BY u.created_at DESC, u.id ASC
           LIMIT ${limit} OFFSET ${skip}
@@ -332,9 +332,9 @@ export class RoleService {
           WHERE u.school_id = ${schoolId}::uuid
             AND u.deleted_at IS NULL
             AND (
-              u.first_name ILIKE ${likePattern} ESCAPE '\'
-              OR u.last_name ILIKE ${likePattern} ESCAPE '\'
-              OR u.email::text ILIKE ${likePattern} ESCAPE '\'
+              u.first_name ILIKE ${likePattern} ESCAPE '\\'
+              OR u.last_name ILIKE ${likePattern} ESCAPE '\\'
+              OR u.email::text ILIKE ${likePattern} ESCAPE '\\'
             )
         `;
 

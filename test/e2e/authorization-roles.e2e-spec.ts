@@ -2442,6 +2442,7 @@ describe("Phase 13a: Authorization & Role Designer E2E Suite", () => {
         expect(staleRes.body.code).toBe("CONFLICT");
 
         // 2. Concurrent updates with the same initialUpdatedAt: one wins (200), one gets 409 CONFLICT
+        await app.listen(0, "127.0.0.1");
         const [resA, resB] = await Promise.all([
           request(app.getHttpServer())
             .put(`/api/v1/identity/roles/${roleId}`)
@@ -2472,30 +2473,35 @@ describe("Phase 13a: Authorization & Role Designer E2E Suite", () => {
           .expect(200);
 
         // 4. Validation parity assertions across Identity routes (400, VALIDATION_ERROR, invalidParams)
-        const invalidRequests = [
-          request(app.getHttpServer())
-            .post("/api/v1/identity/roles")
-            .set("Authorization", `Bearer ${principalAToken}`)
-            .send({ name: "A", slug: "INVALID SLUG", permissionCodes: [] }),
-          request(app.getHttpServer())
-            .put(`/api/v1/identity/roles/${roleId}`)
-            .set("Authorization", `Bearer ${principalAToken}`)
-            .send({ name: "A", expectedUpdatedAt: "not-a-date" }),
-          request(app.getHttpServer())
-            .post("/api/v1/identity/roles/assign")
-            .set("Authorization", `Bearer ${principalAToken}`)
-            .send({ userId: "bad-uuid", roleId: "bad-uuid" }),
-          request(app.getHttpServer())
-            .get("/api/v1/identity/users?limit=500")
-            .set("Authorization", `Bearer ${principalAToken}`),
-          request(app.getHttpServer())
-            .post("/api/v1/identity/invites")
-            .set("Authorization", `Bearer ${principalAToken}`)
-            .send({ roleId: "bad-uuid", email: "not-an-email" }),
+        const invalidCalls = [
+          () =>
+            request(app.getHttpServer())
+              .post("/api/v1/identity/roles")
+              .set("Authorization", `Bearer ${principalAToken}`)
+              .send({ name: "A", slug: "INVALID SLUG", permissionCodes: [] }),
+          () =>
+            request(app.getHttpServer())
+              .put(`/api/v1/identity/roles/${roleId}`)
+              .set("Authorization", `Bearer ${principalAToken}`)
+              .send({ name: "A", expectedUpdatedAt: "not-a-date" }),
+          () =>
+            request(app.getHttpServer())
+              .post("/api/v1/identity/roles/assign")
+              .set("Authorization", `Bearer ${principalAToken}`)
+              .send({ userId: "bad-uuid", roleId: "bad-uuid" }),
+          () =>
+            request(app.getHttpServer())
+              .get("/api/v1/identity/users?limit=500")
+              .set("Authorization", `Bearer ${principalAToken}`),
+          () =>
+            request(app.getHttpServer())
+              .post("/api/v1/identity/invites")
+              .set("Authorization", `Bearer ${principalAToken}`)
+              .send({ roleId: "bad-uuid", email: "not-an-email" }),
         ];
 
-        for (const reqPromise of invalidRequests) {
-          const invalidRes = await reqPromise;
+        for (const makeReq of invalidCalls) {
+          const invalidRes = await makeReq();
           expect(invalidRes.status).toBe(400);
           expect(invalidRes.body.code).toBe("VALIDATION_ERROR");
           expect(invalidRes.body.detail).toBe("Validation failed");
