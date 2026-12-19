@@ -10,6 +10,7 @@ import { SessionRepository } from "../../identity/infra/session.repository";
 import type {
   Platform2FaEnableDto,
   Platform2FaVerifyDto,
+  PlatformFirstLoginPasswordDto,
   PlatformLoginDto,
 } from "../dto/platform-auth.dto";
 import { PlatformAuditService } from "./platform-audit.service";
@@ -101,6 +102,31 @@ export class PlatformAuthService {
       throw new UnauthorizedException("Invalid platform credentials.");
     }
 
+    if (user.mustChangePassword) {
+      const { token: temporaryToken, expiresIn } =
+        await this.tokenService.createTemporaryPlatformPasswordChangeToken({
+          userId: user.id,
+        });
+
+      await this.platformAuditService.recordEvent({
+        actorUserId: user.id,
+        action: "PLATFORM_LOGIN_PWD_CHANGE_REQUIRED",
+        resource: "user",
+        resourceId: user.id,
+        payload: { scope: "platform_pwd_change_pending" },
+        clientIp: meta.ip,
+        userAgent: meta.userAgent,
+      });
+
+      return {
+        mustChangePassword: true,
+        requires2Fa: false,
+        scope: "platform_pwd_change_pending",
+        temporaryToken,
+        expiresIn,
+      };
+    }
+
     if (user.isTwoFactorEnabled) {
       const { token: temporaryToken, expiresIn } =
         await this.tokenService.createTemporaryPlatformTwoFactorToken({
@@ -145,6 +171,120 @@ export class PlatformAuthService {
     return {
       requires2Fa: true,
       scope: "platform_2fa_setup_pending",
+      temporaryToken,
+      expiresIn,
+    };
+  }
+
+  /**
+   * Forces initial password change for a platform admin holding platform_pwd_change_pending scope token.
+   * Applies password policy, strength, and breached checks, clears mustChangePassword, revokes prior
+   * platform sessions, audits the event, and transitions to the mandatory 2FA pending step.
+   */
+  async firstLoginPassword(
+    token: string,
+    dto: PlatformFirstLoginPasswordDto,
+    meta: { ip: string; userAgent?: string },
+  ) {
+    const claims = await this.tokenService.verifyAccessToken(token);
+    if (claims.schoolId !== SYSTEM_TENANT_ID || claims.scope !== "platform_pwd_change_pending") {
+      throw new UnauthorizedException("Invalid platform password change credentials.");
+    }
+
+    const user = await this.prisma.withTenant(SYSTEM_TENANT_ID, async (tx) => {
+      return tx.user.findFirst({
+        where: { id: claims.sub, schoolId: SYSTEM_TENANT_ID, deletedAt: null },
+        include: {
+          userRoles: {
+            include: { role: true },
+          },
+        },
+      });
+    });
+
+    if (
+      !user ||
+      !user.isActive ||
+      !user.mustChangePassword ||
+      !user.userRoles.some((ur) => ur.role.slug === "platform_admin")
+    ) {
+      throw new UnauthorizedException("Invalid platform password change credentials.");
+    }
+
+    const policy = this.passwordService.validatePolicy(dto.newPassword);
+    if (!policy.valid) {
+      throw new BadRequestException(
+        policy.message || "Password does not meet security requirements.",
+      );
+    }
+
+    if (
+      user.passwordHash &&
+      (await this.passwordService.verify(user.passwordHash, dto.newPassword))
+    ) {
+      throw new BadRequestException("New password must differ from your temporary password.");
+    }
+
+    const strength = this.passwordService.evaluateStrength(
+      dto.newPassword,
+      [user.email, user.firstName ?? "", user.lastName ?? ""].filter(Boolean),
+    );
+    if (strength.score < 3) {
+      throw new BadRequestException("Password is too weak. Please choose a stronger password.");
+    }
+
+    const breached = await this.passwordService.checkBreached(dto.newPassword);
+    if (breached.breached) {
+      throw new BadRequestException(
+        "This password appears in known data breaches. Please choose another password.",
+      );
+    }
+
+    const newHash = await this.passwordService.hash(dto.newPassword);
+    await this.prisma.withTenant(SYSTEM_TENANT_ID, async (tx) => {
+      await tx.user.update({
+        where: { id: user.id, schoolId: SYSTEM_TENANT_ID },
+        data: {
+          passwordHash: newHash,
+          mustChangePassword: false,
+          updatedAt: new Date(),
+        },
+      });
+      await tx.session.updateMany({
+        where: {
+          schoolId: SYSTEM_TENANT_ID,
+          userId: user.id,
+          revokedAt: null,
+        },
+        data: {
+          revokedAt: new Date(),
+        },
+      });
+      await this.platformAuditService.recordEvent(
+        {
+          actorUserId: user.id,
+          action: "PLATFORM_FIRST_LOGIN_PASSWORD_CHANGE",
+          resource: "user",
+          resourceId: user.id,
+          payload: { userId: user.id },
+          clientIp: meta.ip,
+          userAgent: meta.userAgent,
+        },
+        tx,
+      );
+    });
+
+    const nextScopeSetup = !user.isTwoFactorEnabled;
+    const { token: temporaryToken, expiresIn } =
+      await this.tokenService.createTemporaryPlatformTwoFactorToken({
+        userId: user.id,
+        setup: nextScopeSetup,
+      });
+
+    return {
+      mustChangePassword: false,
+      requires2Fa: true,
+      scope: nextScopeSetup ? "platform_2fa_setup_pending" : "platform_2fa_pending",
       temporaryToken,
       expiresIn,
     };

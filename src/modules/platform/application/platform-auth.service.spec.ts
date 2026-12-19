@@ -26,9 +26,17 @@ describe("PlatformAuthService", () => {
     };
     mockPasswordService = {
       verify: jest.fn(),
+      validatePolicy: jest.fn().mockReturnValue({ valid: true }),
+      evaluateStrength: jest.fn().mockReturnValue({ score: 4, warning: null, suggestions: [] }),
+      checkBreached: jest.fn().mockResolvedValue({ breached: false }),
+      hash: jest.fn().mockResolvedValue("new-argon2-hash"),
     };
     mockTokenService = {
       createTemporaryPlatformTwoFactorToken: jest.fn(),
+      createTemporaryPlatformPasswordChangeToken: jest.fn().mockResolvedValue({
+        token: "temp-pwd-change-token",
+        expiresIn: 900,
+      }),
       createPlatformAccessToken: jest.fn(),
       verifyAccessToken: jest.fn(),
       generateRefreshToken: jest.fn().mockReturnValue("mock-refresh-token"),
@@ -58,6 +66,8 @@ describe("PlatformAuthService", () => {
       enableTwoFactor: jest.fn(),
       createSession: jest.fn().mockResolvedValue({ id: "session-uuid" }),
       verifyAndConsumeRecoveryCode: jest.fn(),
+      updateUserPassword: jest.fn().mockResolvedValue(undefined),
+      revokeAllUserSessions: jest.fn().mockResolvedValue(1),
     };
     mockPlatformAudit = {
       recordEvent: jest.fn().mockResolvedValue(undefined),
@@ -141,6 +151,46 @@ describe("PlatformAuthService", () => {
       expect(res.temporaryToken).toBe("temp-setup-token");
       expect(mockPlatformAudit.recordEvent).toHaveBeenCalledWith(
         expect.objectContaining({ action: "PLATFORM_LOGIN_SETUP_CHALLENGE" }),
+      );
+    });
+
+    it("should issue platform_pwd_change_pending when user has mustChangePassword=true", async () => {
+      const mockUser = {
+        id: "user-uuid",
+        schoolId: SYSTEM_TENANT_ID,
+        email: "boot@platform.internal",
+        passwordHash: "argon2-hash",
+        isActive: true,
+        mustChangePassword: true,
+        isTwoFactorEnabled: false,
+        userRoles: [{ role: { slug: "platform_admin" } }],
+      };
+
+      mockPrisma.withTenant.mockImplementation(async (_schoolId: string, fn: any) => {
+        return fn({
+          user: {
+            findFirst: jest.fn().mockResolvedValue(mockUser),
+          },
+        });
+      });
+
+      mockPasswordService.verify.mockResolvedValue(true);
+
+      const res = await service.login(
+        { email: "boot@platform.internal", password: "TempPassword123!" },
+        { ip: "127.0.0.1" },
+      );
+
+      expect(res).toEqual({
+        mustChangePassword: true,
+        requires2Fa: false,
+        scope: "platform_pwd_change_pending",
+        temporaryToken: "temp-pwd-change-token",
+        expiresIn: 900,
+      });
+      expect(mockTokenService.createTemporaryPlatformTwoFactorToken).not.toHaveBeenCalled();
+      expect(mockPlatformAudit.recordEvent).toHaveBeenCalledWith(
+        expect.objectContaining({ action: "PLATFORM_LOGIN_PWD_CHANGE_REQUIRED" }),
       );
     });
 
@@ -275,6 +325,180 @@ describe("PlatformAuthService", () => {
       expect(mockPlatformAudit.recordEvent).toHaveBeenCalledWith(
         expect.objectContaining({ action: "PLATFORM_LOGIN_SUCCESS" }),
       );
+    });
+  });
+
+  describe("firstLoginPassword()", () => {
+    it("should reject non-platform_pwd_change_pending scope", async () => {
+      mockTokenService.verifyAccessToken.mockResolvedValue({
+        sub: "user-uuid",
+        schoolId: SYSTEM_TENANT_ID,
+        scope: "platform_2fa_setup_pending",
+      });
+
+      await expect(
+        service.firstLoginPassword(
+          "wrong-scope-token",
+          { newPassword: "StrongNewPassword#99" },
+          { ip: "127.0.0.1" },
+        ),
+      ).rejects.toThrow(UnauthorizedException);
+    });
+
+    it("should reject weak, policy-invalid, or breached new password", async () => {
+      mockTokenService.verifyAccessToken.mockResolvedValue({
+        sub: "user-uuid",
+        schoolId: SYSTEM_TENANT_ID,
+        scope: "platform_pwd_change_pending",
+      });
+      mockPrisma.withTenant.mockImplementation(async (_schoolId: string, fn: any) =>
+        fn({
+          user: {
+            findFirst: jest.fn().mockResolvedValue({
+              id: "user-uuid",
+              email: "boot@platform.internal",
+              passwordHash: "old-hash",
+              isActive: true,
+              mustChangePassword: true,
+              isTwoFactorEnabled: false,
+              userRoles: [{ role: { slug: "platform_admin" } }],
+            }),
+          },
+        }),
+      );
+      mockPasswordService.verify.mockResolvedValue(false);
+      mockPasswordService.evaluateStrength.mockReturnValueOnce({
+        score: 1,
+        warning: "Too weak",
+        suggestions: [],
+      });
+
+      await expect(
+        service.firstLoginPassword(
+          "valid-token",
+          { newPassword: "weakpassword12" },
+          { ip: "127.0.0.1" },
+        ),
+      ).rejects.toThrow(BadRequestException);
+
+      mockPasswordService.checkBreached.mockResolvedValueOnce({ breached: true, count: 42 });
+      await expect(
+        service.firstLoginPassword(
+          "valid-token",
+          { newPassword: "BreachedStrongPass#99" },
+          { ip: "127.0.0.1" },
+        ),
+      ).rejects.toThrow(BadRequestException);
+    });
+
+    it("should update password, revoke sessions, audit inside one transaction, and issue platform_2fa_setup_pending without accessToken", async () => {
+      mockTokenService.verifyAccessToken.mockResolvedValue({
+        sub: "user-uuid",
+        schoolId: SYSTEM_TENANT_ID,
+        scope: "platform_pwd_change_pending",
+      });
+      const userFindFirst = jest.fn().mockResolvedValue({
+        id: "user-uuid",
+        email: "boot@platform.internal",
+        firstName: "Platform",
+        lastName: "Admin",
+        passwordHash: "old-hash",
+        isActive: true,
+        mustChangePassword: true,
+        isTwoFactorEnabled: false,
+        userRoles: [{ role: { slug: "platform_admin" } }],
+      });
+      const userUpdate = jest.fn().mockResolvedValue({});
+      const sessionUpdateMany = jest.fn().mockResolvedValue({ count: 1 });
+      const mockTx = {
+        user: { findFirst: userFindFirst, update: userUpdate },
+        session: { updateMany: sessionUpdateMany },
+      };
+      mockPrisma.withTenant.mockImplementation(async (_schoolId: string, fn: any) => fn(mockTx));
+      mockPasswordService.verify.mockResolvedValue(false);
+      mockTokenService.createTemporaryPlatformTwoFactorToken.mockResolvedValue({
+        token: "temp-setup-token",
+        expiresIn: 300,
+      });
+
+      const res = await service.firstLoginPassword(
+        "valid-token",
+        { newPassword: "StrongNewPassword#99" },
+        { ip: "127.0.0.1" },
+      );
+
+      expect(mockPrisma.withTenant).toHaveBeenCalledTimes(2);
+      expect(userUpdate).toHaveBeenCalledWith({
+        where: { id: "user-uuid", schoolId: SYSTEM_TENANT_ID },
+        data: {
+          passwordHash: "new-argon2-hash",
+          mustChangePassword: false,
+          updatedAt: expect.any(Date),
+        },
+      });
+      expect(sessionUpdateMany).toHaveBeenCalledWith({
+        where: {
+          schoolId: SYSTEM_TENANT_ID,
+          userId: "user-uuid",
+          revokedAt: null,
+        },
+        data: {
+          revokedAt: expect.any(Date),
+        },
+      });
+      expect(mockPlatformAudit.recordEvent).toHaveBeenCalledWith(
+        expect.objectContaining({ action: "PLATFORM_FIRST_LOGIN_PASSWORD_CHANGE" }),
+        mockTx,
+      );
+      expect(res).toEqual({
+        mustChangePassword: false,
+        requires2Fa: true,
+        scope: "platform_2fa_setup_pending",
+        temporaryToken: "temp-setup-token",
+        expiresIn: 300,
+      });
+      expect((res as any).accessToken).toBeUndefined();
+    });
+
+    it("should abort transaction before audit and token issuance if session revocation fails", async () => {
+      mockTokenService.verifyAccessToken.mockResolvedValue({
+        sub: "user-uuid",
+        schoolId: SYSTEM_TENANT_ID,
+        scope: "platform_pwd_change_pending",
+      });
+      const userUpdate = jest.fn().mockResolvedValue({});
+      const sessionUpdateMany = jest.fn().mockRejectedValue(new Error("Simulated DB failure"));
+      mockPrisma.withTenant.mockImplementation(async (_schoolId: string, fn: any) =>
+        fn({
+          user: {
+            findFirst: jest.fn().mockResolvedValue({
+              id: "user-uuid",
+              email: "boot@platform.internal",
+              firstName: "Platform",
+              lastName: "Admin",
+              passwordHash: "old-hash",
+              isActive: true,
+              mustChangePassword: true,
+              isTwoFactorEnabled: false,
+              userRoles: [{ role: { slug: "platform_admin" } }],
+            }),
+            update: userUpdate,
+          },
+          session: { updateMany: sessionUpdateMany },
+        }),
+      );
+      mockPasswordService.verify.mockResolvedValue(false);
+
+      await expect(
+        service.firstLoginPassword(
+          "valid-token",
+          { newPassword: "StrongNewPassword#99" },
+          { ip: "127.0.0.1" },
+        ),
+      ).rejects.toThrow("Simulated DB failure");
+
+      expect(mockPlatformAudit.recordEvent).not.toHaveBeenCalled();
+      expect(mockTokenService.createTemporaryPlatformTwoFactorToken).not.toHaveBeenCalled();
     });
   });
 });

@@ -378,7 +378,8 @@ describe("Phase 13b-2: School Invites & Onboarding E2E Suite", () => {
         })
         .expect(201);
 
-      expect(res.body.message).toContain("Invitation successfully dispatched.");
+      expect(res.body.message).toBe("If eligible, an invitation has been dispatched.");
+      expect(Object.keys(res.body).sort()).toEqual(["email", "expiresAt", "message"]);
       expect(capturedPrincipalCompoundToken).toBeDefined();
       expect(capturedPrincipalCompoundToken).toContain(`${schoolAId}.`);
 
@@ -400,6 +401,55 @@ describe("Phase 13b-2: School Invites & Onboarding E2E Suite", () => {
       expect(payload?.email).toBe("[CHANGED]");
       expect(payload?.firstName).toBe("[CHANGED]");
       expect(payload?.lastName).toBe("[CHANGED]");
+    });
+
+    it("POST /api/v1/platform/schools/:id/invites: returns identical shape and message for existing user vs new invite and rejects invalid body with VALIDATION_ERROR", async () => {
+      if (!dbAvailable) {
+        if (process.env.CI) throw new Error("Database is required in CI");
+        return;
+      }
+
+      const freshEmail = `principal-parity-${Date.now().toString().slice(-5)}@alpha.test`;
+      const newRes = await request(app.getHttpServer())
+        .post(`/api/v1/platform/schools/${schoolAId}/invites`)
+        .set("Authorization", `Bearer ${platformAdminToken}`)
+        .send({ email: freshEmail, firstName: "Parity", lastName: "One" })
+        .expect(201);
+
+      const existingEmail = `existing-principal-${Date.now().toString().slice(-5)}@alpha.test`;
+      await prisma.user.create({
+        data: {
+          id: uuidv7(),
+          schoolId: schoolAId,
+          email: existingEmail,
+          firstName: "Existing",
+          lastName: "Principal",
+          isActive: true,
+        },
+      });
+
+      const existingRes = await request(app.getHttpServer())
+        .post(`/api/v1/platform/schools/${schoolAId}/invites`)
+        .set("Authorization", `Bearer ${platformAdminToken}`)
+        .send({ email: existingEmail, firstName: "Parity", lastName: "Two" })
+        .expect(201);
+
+      expect(Object.keys(newRes.body).sort()).toEqual(Object.keys(existingRes.body).sort());
+      expect(Object.keys(existingRes.body).sort()).toEqual(["email", "expiresAt", "message"]);
+      expect(existingRes.body.message).toBe(newRes.body.message);
+      expect(existingRes.body.message).toBe("If eligible, an invitation has been dispatched.");
+
+      const invalidRes = await request(app.getHttpServer())
+        .post(`/api/v1/platform/schools/${schoolAId}/invites`)
+        .set("Authorization", `Bearer ${platformAdminToken}`)
+        .send({ email: "not-an-email" })
+        .expect(400);
+      expect(invalidRes.body.code).toBe("VALIDATION_ERROR");
+      expect(invalidRes.body.invalidParams).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ name: "email", reason: expect.any(String) }),
+        ]),
+      );
     });
   });
 

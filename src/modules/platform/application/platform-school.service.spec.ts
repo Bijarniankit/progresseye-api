@@ -6,6 +6,11 @@ import { PrismaService } from "../../../infra/prisma/prisma.service";
 import { RoleService } from "../../identity/application/role.service";
 import { TokenService } from "../../identity/domain/token.service";
 import { AuthEmailNotificationService } from "../../identity/infra/auth-email-notification.service";
+import {
+  FEATURE_CATALOG,
+  isSafePublicHttpsWebhookUrl,
+  toggleFeatureSchema,
+} from "../domain/feature-catalog";
 import { PlatformAuditService } from "./platform-audit.service";
 import { PlatformSchoolService } from "./platform-school.service";
 
@@ -33,6 +38,7 @@ describe("PlatformSchoolService", () => {
       },
       schoolFeature: {
         upsert: jest.fn(),
+        findMany: jest.fn().mockResolvedValue([]),
       },
       role: {
         findFirst: jest.fn(),
@@ -201,15 +207,28 @@ describe("PlatformSchoolService", () => {
       mockPrisma.role.findFirst.mockResolvedValue({ id: "role-principal", name: "Principal" });
       mockPrisma.user.findFirst.mockResolvedValue({ id: "existing-user" });
 
-      const res = await service.createPrincipalInvite(
+      const existingRes = await service.createPrincipalInvite(
         schoolId,
         actorUserId,
         { email: "existing@example.com", firstName: "Alice", lastName: "Smith" },
         { ip: "127.0.0.1" },
       );
 
-      expect(res.message).toContain("If eligible, an invitation has been dispatched.");
+      expect(existingRes.message).toBe("If eligible, an invitation has been dispatched.");
       expect(mockPrisma.schoolInvite.create).not.toHaveBeenCalled();
+
+      // Compare exact key sets and message against new-invite branch
+      mockPrisma.user.findFirst.mockResolvedValueOnce(null);
+      mockPrisma.schoolInvite.create.mockResolvedValueOnce({ id: "invite-eq" });
+      const newRes = await service.createPrincipalInvite(
+        schoolId,
+        actorUserId,
+        { email: "newprincipal@example.com", firstName: "Bob", lastName: "Jones" },
+        { ip: "127.0.0.1" },
+      );
+      expect(Object.keys(newRes).sort()).toEqual(Object.keys(existingRes).sort());
+      expect(Object.keys(newRes).sort()).toEqual(["email", "expiresAt", "message"]);
+      expect(newRes.message).toBe(existingRes.message);
     });
 
     it("should create school invite and send email for valid invitation", async () => {
@@ -225,7 +244,8 @@ describe("PlatformSchoolService", () => {
         { ip: "127.0.0.1" },
       );
 
-      expect(res.message).toContain("Invitation successfully dispatched.");
+      expect(res.message).toBe("If eligible, an invitation has been dispatched.");
+      expect(Object.keys(res).sort()).toEqual(["email", "expiresAt", "message"]);
       expect(mockPrisma.schoolInvite.create).toHaveBeenCalledWith(
         expect.objectContaining({
           data: expect.objectContaining({
@@ -306,8 +326,19 @@ describe("PlatformSchoolService", () => {
         },
       ]);
       mockPrisma.school.count = jest.fn().mockResolvedValue(5);
+      mockPrisma.schoolFeature.findMany = jest
+        .fn()
+        .mockResolvedValueOnce([
+          { featureKey: "online_payments", isEnabled: true },
+          { featureKey: "hostel_management", isEnabled: false },
+        ])
+        .mockResolvedValueOnce([]);
 
-      const res = await service.listSchools({ page: 2, limit: 2 });
+      const res = await service.listSchools(
+        { page: 2, limit: 2 },
+        "018f0000-0000-7000-8000-000000000002",
+        { ip: "127.0.0.1" },
+      );
 
       expect(res).toEqual({
         items: [
@@ -318,6 +349,13 @@ describe("PlatformSchoolService", () => {
             plan: { slug: "growth", name: "Growth Plan" },
             isActive: true,
             createdAt,
+            features: [
+              { featureKey: "biometric_attendance", isEnabled: false },
+              { featureKey: "online_payments", isEnabled: true },
+              { featureKey: "transport_gps", isEnabled: false },
+              { featureKey: "hostel_management", isEnabled: false },
+              { featureKey: "counseling_notes", isEnabled: false },
+            ],
           },
           {
             id: "school-2",
@@ -326,12 +364,22 @@ describe("PlatformSchoolService", () => {
             plan: null,
             isActive: true,
             createdAt,
+            features: FEATURE_CATALOG.map((featureKey) => ({ featureKey, isEnabled: false })),
           },
         ],
         total: 5,
         page: 2,
         limit: 2,
       });
+      expect(mockPrisma.withPlatformTenant).toHaveBeenCalledTimes(2);
+      expect(mockPrisma.withPlatformTenant).toHaveBeenCalledWith(
+        "school-1",
+        expect.any(Function),
+        expect.objectContaining({
+          operationName: "PLATFORM_SCHOOL_FEATURES_READ",
+          skipAudit: true,
+        }),
+      );
       expect(mockPrisma.school.findMany).toHaveBeenCalledWith(
         expect.objectContaining({
           orderBy: [{ createdAt: "desc" }, { id: "asc" }],
@@ -339,6 +387,52 @@ describe("PlatformSchoolService", () => {
           take: 2,
         }),
       );
+    });
+  });
+
+  describe("webhookUrl SSRF & scheme validation", () => {
+    it("accepts public https webhook URLs and rejects http, loopback, private, link-local, internal, and oversized URLs", () => {
+      expect(isSafePublicHttpsWebhookUrl("https://hooks.example.org/events")).toBe(true);
+      expect(
+        toggleFeatureSchema.safeParse({
+          isEnabled: true,
+          config: { webhookUrl: "https://hooks.example.org/events" },
+        }).success,
+      ).toBe(true);
+
+      const unsafeUrls = [
+        "http://hooks.example.org/events",
+        "https://localhost/webhook",
+        "https://127.0.0.1/webhook",
+        "https://10.0.0.1/webhook",
+        "https://172.16.0.1/webhook",
+        "https://192.168.1.10/webhook",
+        "https://169.254.169.254/latest/meta-data",
+        "https://[::1]/webhook",
+        "https://[::ffff:7f00:1]/webhook",
+        "https://[::ffff:a00:1]/webhook",
+        "https://[::ffff:127.0.0.1]/webhook",
+        "https://[0:0:0:0:0:ffff:7f00:1]/webhook",
+        "https://2130706433/webhook",
+        "https://0177.0.0.1/webhook",
+        "https://0x7f.0.0.1/webhook",
+        "https://127.1/webhook",
+        "https://[fd00::1]/webhook",
+        "https://worker.internal/hook",
+        "https://service.local/hook",
+        "https://intranet/hook",
+        "https://user:pass@hooks.example.org/hook",
+        `https://hooks.example.org/${"a".repeat(240)}`,
+      ];
+
+      for (const badUrl of unsafeUrls) {
+        expect(
+          toggleFeatureSchema.safeParse({
+            isEnabled: true,
+            config: { webhookUrl: badUrl },
+          }).success,
+        ).toBe(false);
+      }
     });
   });
 });

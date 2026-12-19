@@ -81,7 +81,7 @@ export class PrismaService extends PrismaClient implements OnModuleInit, OnModul
   async withPlatformTenant<T>(
     targetSchoolId: string,
     op: (tx: Prisma.TransactionClient) => Promise<T>,
-    options?: { operationName?: string; clientIpHash?: string },
+    options?: { operationName?: string; clientIpHash?: string; skipAudit?: boolean },
   ): Promise<T> {
     if (!this.tenantContext || !this.tenantContext.isPlatformScope()) {
       throw new Error("Cross-tenant execution requires active platform administrative scope.");
@@ -106,6 +106,10 @@ export class PrismaService extends PrismaClient implements OnModuleInit, OnModul
     return this.$transaction(async (tx) => {
       await tx.$executeRaw`SELECT set_config('app.current_school_id', ${targetSchoolId}, true)`;
       const result = await op(tx);
+
+      if (options?.skipAudit) {
+        return result;
+      }
 
       // Write platform audit log entry (platform_audit_logs is append-only, progresseye_app has INSERT only)
       // Must be in same transaction: if audit insertion fails, op(tx) rolls back

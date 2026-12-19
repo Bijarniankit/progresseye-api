@@ -1423,11 +1423,29 @@
     },
     "/api/v1/platform/auth/login": {
       "post": {
+        "description": "Verifies credentials and never issues an access token directly. Returns a 15-minute (900s) platform_pwd_change_pending token when mustChangePassword is true, or a 5-minute (300s) platform_2fa_pending / platform_2fa_setup_pending token otherwise.",
         "operationId": "PlatformAuthController_login",
         "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PlatformLoginDto"
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
-            "description": "2FA challenge or setup challenge issued"
+            "description": "Challenge token issued (15-minute platform_pwd_change_pending or 5-minute 2FA setup/verify token)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlatformLoginResponseDto"
+                }
+              }
+            }
           },
           "401": {
             "description": "Invalid platform credentials"
@@ -1439,13 +1457,60 @@
         ]
       }
     },
+    "/api/v1/platform/auth/first-login-password": {
+      "post": {
+        "description": "Consumes a 15-minute platform_pwd_change_pending token, enforces password policy/strength/breach rules, clears mustChangePassword, revokes prior sessions, and returns a 5-minute (300s) platform_2fa_setup_pending or platform_2fa_pending token.",
+        "operationId": "PlatformAuthController_firstLoginPassword",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PlatformFirstLoginPasswordDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Password updated; returns 5-minute (300s) 2FA challenge or setup token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlatformFirstLoginPasswordResponseDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Password fails policy, strength, or breach check"
+          },
+          "401": {
+            "description": "Unauthorized or invalid temporary token"
+          }
+        },
+        "summary": "Change initial password and proceed to mandatory platform 2FA step",
+        "tags": [
+          "Platform Auth"
+        ]
+      }
+    },
     "/api/v1/platform/auth/2fa/setup": {
       "post": {
+        "description": "Requires a 5-minute (300s) platform_2fa_setup_pending temporary token and returns the TOTP secret and otpauth provisioning URI.",
         "operationId": "PlatformAuthController_setup2Fa",
         "parameters": [],
         "responses": {
           "200": {
-            "description": "TOTP secret and provisioning URI"
+            "description": "TOTP secret and provisioning URI",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Platform2FaSetupResponseDto"
+                }
+              }
+            }
           },
           "401": {
             "description": "Unauthorized or invalid temporary token"
@@ -1459,11 +1524,29 @@
     },
     "/api/v1/platform/auth/2fa/enable": {
       "post": {
+        "description": "Consumes a 5-minute (300s) platform_2fa_setup_pending token, activates TOTP, returns one-time recovery codes, and issues a 15-minute (900s) platform access token.",
         "operationId": "PlatformAuthController_enable2Fa",
         "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Platform2FaEnableDto"
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
-            "description": "2FA activated and full platform session issued"
+            "description": "2FA activated and 15-minute (900s) platform access token issued",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Platform2FaEnableResponseDto"
+                }
+              }
+            }
           },
           "400": {
             "description": "Invalid code or setup not initiated"
@@ -1480,11 +1563,29 @@
     },
     "/api/v1/platform/auth/2fa/verify": {
       "post": {
+        "description": "Consumes a 5-minute (300s) platform_2fa_pending token and issues a 15-minute (900s) platform access token (in-memory session; no refresh cookie).",
         "operationId": "PlatformAuthController_verify2Fa",
         "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Platform2FaVerifyDto"
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
-            "description": "Login successful; returns platform access token"
+            "description": "Login successful; returns 15-minute (900s) platform access token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Platform2FaVerifyResponseDto"
+                }
+              }
+            }
           },
           "401": {
             "description": "Invalid two-factor code or credentials"
@@ -1499,10 +1600,49 @@
     "/api/v1/platform/schools": {
       "get": {
         "operationId": "PlatformSchoolController_listSchools",
-        "parameters": [],
+        "parameters": [
+          {
+            "name": "page",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "minimum": 1,
+              "maximum": 9007199254740991,
+              "default": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "name": "limit",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "minimum": 1,
+              "maximum": 100,
+              "default": 20,
+              "type": "integer"
+            }
+          },
+          {
+            "name": "search",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "maxLength": 64,
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
-            "description": "Paginated active school list"
+            "description": "Paginated active school list",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlatformSchoolListResponseDto"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -1518,9 +1658,26 @@
       "post": {
         "operationId": "PlatformSchoolController_provisionSchool",
         "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateSchoolDto"
+              }
+            }
+          }
+        },
         "responses": {
           "201": {
-            "description": "School provisioned successfully"
+            "description": "School provisioned successfully",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlatformSchoolProvisionResponseDto"
+                }
+              }
+            }
           },
           "400": {
             "description": "Validation error or reserved slug"
@@ -1558,7 +1715,14 @@
         ],
         "responses": {
           "200": {
-            "description": "Roles reseeded successfully"
+            "description": "Roles reseeded successfully",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlatformReseedRolesResponseDto"
+                }
+              }
+            }
           },
           "403": {
             "description": "Forbidden: platform administrative scope required"
@@ -1591,9 +1755,26 @@
             }
           }
         ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreatePrincipalInviteDto"
+              }
+            }
+          }
+        },
         "responses": {
           "201": {
-            "description": "Principal invitation created and dispatched"
+            "description": "Principal invitation request accepted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlatformPrincipalInviteResponseDto"
+                }
+              }
+            }
           },
           "400": {
             "description": "Validation error or invalid target school"
@@ -1637,9 +1818,26 @@
             }
           }
         ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ToggleFeatureDto"
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
-            "description": "Feature flag updated successfully"
+            "description": "Feature flag updated successfully",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlatformToggleFeatureResponseDto"
+                }
+              }
+            }
           },
           "400": {
             "description": "Unknown feature key or invalid config schema"
@@ -2828,6 +3026,622 @@
           "email",
           "expiresAt",
           "message"
+        ]
+      },
+      "PlatformLoginDto": {
+        "type": "object",
+        "properties": {
+          "email": {
+            "type": "string",
+            "format": "email",
+            "pattern": "^(?:[A-Za-z0-9_'+\\-]+\\.)*[A-Za-z0-9_'+\\-]*[A-Za-z0-9_+-]@(?:[A-Za-z0-9][A-Za-z0-9\\-]*\\.)+[A-Za-z]{2,}$"
+          },
+          "password": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "email",
+          "password"
+        ]
+      },
+      "PlatformLoginResponseDto": {
+        "type": "object",
+        "properties": {
+          "mustChangePassword": {
+            "type": "boolean"
+          },
+          "requires2Fa": {
+            "type": "boolean"
+          },
+          "scope": {
+            "type": "string",
+            "enum": [
+              "platform_pwd_change_pending",
+              "platform_2fa_pending",
+              "platform_2fa_setup_pending"
+            ]
+          },
+          "temporaryToken": {
+            "type": "string"
+          },
+          "expiresIn": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          }
+        },
+        "required": [
+          "requires2Fa",
+          "scope",
+          "temporaryToken",
+          "expiresIn"
+        ]
+      },
+      "PlatformFirstLoginPasswordDto": {
+        "type": "object",
+        "properties": {
+          "newPassword": {
+            "type": "string",
+            "minLength": 12,
+            "maxLength": 128
+          }
+        },
+        "required": [
+          "newPassword"
+        ]
+      },
+      "PlatformFirstLoginPasswordResponseDto": {
+        "type": "object",
+        "properties": {
+          "mustChangePassword": {
+            "type": "boolean"
+          },
+          "requires2Fa": {
+            "type": "boolean"
+          },
+          "scope": {
+            "type": "string",
+            "enum": [
+              "platform_2fa_pending",
+              "platform_2fa_setup_pending"
+            ]
+          },
+          "temporaryToken": {
+            "type": "string"
+          },
+          "expiresIn": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          }
+        },
+        "required": [
+          "mustChangePassword",
+          "requires2Fa",
+          "scope",
+          "temporaryToken",
+          "expiresIn"
+        ]
+      },
+      "Platform2FaSetupResponseDto": {
+        "type": "object",
+        "properties": {
+          "secret": {
+            "type": "string"
+          },
+          "uri": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "secret",
+          "uri"
+        ]
+      },
+      "Platform2FaEnableDto": {
+        "type": "object",
+        "properties": {
+          "code": {
+            "type": "string",
+            "minLength": 6,
+            "maxLength": 6,
+            "pattern": "^\\d{6}$"
+          }
+        },
+        "required": [
+          "code"
+        ]
+      },
+      "Platform2FaEnableResponseDto": {
+        "type": "object",
+        "properties": {
+          "accessToken": {
+            "type": "string",
+            "x-nestjs_zod-uses-3-point-1-syntax": true
+          },
+          "expiresIn": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991,
+            "x-nestjs_zod-uses-3-point-1-syntax": true
+          },
+          "tokenType": {
+            "type": "string",
+            "const": "Bearer",
+            "x-nestjs_zod-uses-3-point-1-syntax": true
+          },
+          "recoveryCodes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "x-nestjs_zod-uses-3-point-1-syntax": true
+          },
+          "user": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+              },
+              "email": {
+                "type": "string",
+                "format": "email",
+                "pattern": "^(?:[A-Za-z0-9_'+\\-]+\\.)*[A-Za-z0-9_'+\\-]*[A-Za-z0-9_+-]@(?:[A-Za-z0-9][A-Za-z0-9\\-]*\\.)+[A-Za-z]{2,}$"
+              },
+              "firstName": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "lastName": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "email",
+              "firstName",
+              "lastName"
+            ],
+            "x-nestjs_zod-uses-3-point-1-syntax": true,
+            "x-nestjs_zod-self-required": true
+          }
+        },
+        "required": [
+          "accessToken",
+          "expiresIn",
+          "tokenType",
+          "recoveryCodes",
+          "user"
+        ]
+      },
+      "Platform2FaVerifyDto": {
+        "type": "object",
+        "properties": {
+          "code": {
+            "type": "string",
+            "minLength": 6,
+            "maxLength": 16
+          }
+        },
+        "required": [
+          "code"
+        ]
+      },
+      "Platform2FaVerifyResponseDto": {
+        "type": "object",
+        "properties": {
+          "accessToken": {
+            "type": "string",
+            "x-nestjs_zod-uses-3-point-1-syntax": true
+          },
+          "expiresIn": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991,
+            "x-nestjs_zod-uses-3-point-1-syntax": true
+          },
+          "tokenType": {
+            "type": "string",
+            "const": "Bearer",
+            "x-nestjs_zod-uses-3-point-1-syntax": true
+          },
+          "user": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+              },
+              "email": {
+                "type": "string",
+                "format": "email",
+                "pattern": "^(?:[A-Za-z0-9_'+\\-]+\\.)*[A-Za-z0-9_'+\\-]*[A-Za-z0-9_+-]@(?:[A-Za-z0-9][A-Za-z0-9\\-]*\\.)+[A-Za-z]{2,}$"
+              },
+              "firstName": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "lastName": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "email",
+              "firstName",
+              "lastName"
+            ],
+            "x-nestjs_zod-uses-3-point-1-syntax": true,
+            "x-nestjs_zod-self-required": true
+          }
+        },
+        "required": [
+          "accessToken",
+          "expiresIn",
+          "tokenType",
+          "user"
+        ]
+      },
+      "PlatformSchoolListResponseDto": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "format": "uuid",
+                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "slug": {
+                  "type": "string"
+                },
+                "plan": {
+                  "anyOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "slug": {
+                          "type": "string"
+                        },
+                        "name": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "slug",
+                        "name"
+                      ]
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "isActive": {
+                  "type": "boolean"
+                },
+                "createdAt": {
+                  "type": "string"
+                },
+                "features": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "featureKey": {
+                        "type": "string",
+                        "enum": [
+                          "biometric_attendance",
+                          "online_payments",
+                          "transport_gps",
+                          "hostel_management",
+                          "counseling_notes"
+                        ]
+                      },
+                      "isEnabled": {
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "featureKey",
+                      "isEnabled"
+                    ]
+                  }
+                }
+              },
+              "required": [
+                "id",
+                "name",
+                "slug",
+                "plan",
+                "isActive",
+                "createdAt",
+                "features"
+              ]
+            },
+            "x-nestjs_zod-uses-3-point-1-syntax": true
+          },
+          "total": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991,
+            "x-nestjs_zod-uses-3-point-1-syntax": true
+          },
+          "page": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991,
+            "x-nestjs_zod-uses-3-point-1-syntax": true
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991,
+            "x-nestjs_zod-uses-3-point-1-syntax": true
+          }
+        },
+        "required": [
+          "items",
+          "total",
+          "page",
+          "limit"
+        ]
+      },
+      "CreateSchoolDto": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255
+          },
+          "slug": {
+            "type": "string",
+            "minLength": 3,
+            "maxLength": 63,
+            "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"
+          },
+          "organizationId": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "planSlug": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          }
+        },
+        "required": [
+          "name",
+          "slug"
+        ]
+      },
+      "PlatformSchoolProvisionResponseDto": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+            "x-nestjs_zod-uses-3-point-1-syntax": true
+          },
+          "name": {
+            "type": "string",
+            "x-nestjs_zod-uses-3-point-1-syntax": true
+          },
+          "slug": {
+            "type": "string",
+            "x-nestjs_zod-uses-3-point-1-syntax": true
+          },
+          "organizationId": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "x-nestjs_zod-uses-3-point-1-syntax": true,
+            "x-nestjs_zod-empty-type": true
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "slug",
+          "organizationId"
+        ]
+      },
+      "PlatformReseedRolesResponseDto": {
+        "type": "object",
+        "properties": {
+          "success": {
+            "type": "boolean"
+          },
+          "schoolId": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "reseededRoles": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          }
+        },
+        "required": [
+          "success",
+          "schoolId",
+          "reseededRoles"
+        ]
+      },
+      "CreatePrincipalInviteDto": {
+        "type": "object",
+        "properties": {
+          "email": {
+            "type": "string",
+            "format": "email",
+            "pattern": "^(?:[A-Za-z0-9_'+\\-]+\\.)*[A-Za-z0-9_'+\\-]*[A-Za-z0-9_+-]@(?:[A-Za-z0-9][A-Za-z0-9\\-]*\\.)+[A-Za-z]{2,}$"
+          },
+          "firstName": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100
+          },
+          "lastName": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100
+          }
+        },
+        "required": [
+          "email"
+        ]
+      },
+      "PlatformPrincipalInviteResponseDto": {
+        "type": "object",
+        "properties": {
+          "email": {
+            "type": "string",
+            "format": "email",
+            "pattern": "^(?:[A-Za-z0-9_'+\\-]+\\.)*[A-Za-z0-9_'+\\-]*[A-Za-z0-9_+-]@(?:[A-Za-z0-9][A-Za-z0-9\\-]*\\.)+[A-Za-z]{2,}$"
+          },
+          "expiresAt": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "email",
+          "expiresAt",
+          "message"
+        ]
+      },
+      "ToggleFeatureDto": {
+        "type": "object",
+        "properties": {
+          "isEnabled": {
+            "type": "boolean"
+          },
+          "config": {
+            "type": "object",
+            "properties": {
+              "provider": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64
+              },
+              "webhookUrl": {
+                "type": "string",
+                "maxLength": 255,
+                "format": "uri"
+              },
+              "threshold": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 1000
+              }
+            },
+            "additionalProperties": false,
+            "x-nestjs_zod-self-required": false
+          }
+        },
+        "required": [
+          "isEnabled"
+        ]
+      },
+      "PlatformToggleFeatureResponseDto": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+            "x-nestjs_zod-uses-3-point-1-syntax": true
+          },
+          "schoolId": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+            "x-nestjs_zod-uses-3-point-1-syntax": true
+          },
+          "featureKey": {
+            "type": "string",
+            "x-nestjs_zod-uses-3-point-1-syntax": true
+          },
+          "isEnabled": {
+            "type": "boolean",
+            "x-nestjs_zod-uses-3-point-1-syntax": true
+          },
+          "config": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "provider": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 64
+                  },
+                  "webhookUrl": {
+                    "type": "string",
+                    "maxLength": 255,
+                    "format": "uri"
+                  },
+                  "threshold": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 1000
+                  }
+                },
+                "additionalProperties": false
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "x-nestjs_zod-uses-3-point-1-syntax": true,
+            "x-nestjs_zod-empty-type": true
+          },
+          "updatedAt": {
+            "type": "string",
+            "x-nestjs_zod-uses-3-point-1-syntax": true
+          }
+        },
+        "required": [
+          "id",
+          "schoolId",
+          "featureKey",
+          "isEnabled",
+          "config",
+          "updatedAt"
         ]
       },
       "ErrorCode": {

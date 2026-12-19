@@ -352,6 +352,27 @@ describe("Phase 13b-2b: Feature Flags, Subscription Plans & AuditInterceptor E2E
         .set("Authorization", `Bearer ${platformAdminToken}`)
         .send({ isEnabled: true, config: { arbitraryKey: "not-allowed" } })
         .expect(400);
+
+      for (const badUrl of [
+        "http://hooks.example.org/events",
+        "https://localhost/webhook",
+        "https://127.0.0.1/webhook",
+        "https://169.254.169.254/latest/meta-data",
+        "https://worker.internal/webhook",
+        "https://[::ffff:7f00:1]/webhook",
+        "https://[::ffff:a00:1]/webhook",
+        "https://[::ffff:127.0.0.1]/webhook",
+        "https://2130706433/webhook",
+        "https://0177.0.0.1/webhook",
+      ]) {
+        const badWebhookRes = await request(app.getHttpServer())
+          .put(`/api/v1/platform/schools/${schoolAId}/features/biometric_attendance`)
+          .set("Authorization", `Bearer ${platformAdminToken}`)
+          .send({ isEnabled: true, config: { webhookUrl: badUrl } })
+          .expect(400);
+        expect(badWebhookRes.body.code).toBe("VALIDATION_ERROR");
+        expect(Array.isArray(badWebhookRes.body.invalidParams)).toBe(true);
+      }
     });
 
     it("PUT /api/v1/platform/schools/:id/features/:featureKey: denies tenant principal (403)", async () => {
@@ -993,13 +1014,27 @@ describe("Phase 13b-2b: Feature Flags, Subscription Plans & AuditInterceptor E2E
       expect(new Set(combinedIds).size).toBe(combinedIds.length);
       expect(combinedIds).not.toContain(SYSTEM_TENANT_ID);
 
-      // Verify NULL plan handled cleanly on schoolA (which has no subscription_plan_id)
+      // Verify NULL plan handled cleanly and all 5 canonical features returned accurately without audit spam
+      const featAuditBefore = await prisma.platformAuditLog.count({
+        where: { action: "PLATFORM_SCHOOL_FEATURES_READ" },
+      });
       const searchNullPlan = await request(app.getHttpServer())
         .get(`/api/v1/platform/schools?search=${schoolSlug}`)
         .set("Authorization", `Bearer ${platformAdminToken}`)
         .expect(200);
+      const featAuditAfter = await prisma.platformAuditLog.count({
+        where: { action: "PLATFORM_SCHOOL_FEATURES_READ" },
+      });
+      expect(featAuditAfter).toBe(featAuditBefore);
       expect(searchNullPlan.body.items).toHaveLength(1);
       expect(searchNullPlan.body.items[0].plan).toBeNull();
+      expect(searchNullPlan.body.items[0].features).toEqual([
+        { featureKey: "biometric_attendance", isEnabled: true },
+        { featureKey: "online_payments", isEnabled: false },
+        { featureKey: "transport_gps", isEnabled: false },
+        { featureKey: "hostel_management", isEnabled: false },
+        { featureKey: "counseling_notes", isEnabled: false },
+      ]);
 
       // Verify escaped LIKE wildcards (%, _) do not match arbitrary schools
       const pctRes = await request(app.getHttpServer())
@@ -1202,6 +1237,86 @@ describe("Phase 13b-2b: Feature Flags, Subscription Plans & AuditInterceptor E2E
       } finally {
         await appPrisma.$disconnect();
       }
+    });
+
+    it("progresseye_app RLS on school_features: withPlatformTenant per-school set_config reads school_features under restricted role and isolates other schools", async () => {
+      if (!dbAvailable) {
+        if (process.env.CI) throw new Error("Database is required in CI");
+        return;
+      }
+
+      const dbUrlStr = process.env.DATABASE_URL ?? "postgresql://postgres@localhost:5432/test_db";
+      const urlObj = new URL(dbUrlStr);
+      const appSecret = process.env.APP_ROLE_SECRET ?? "";
+      const appAuth = appSecret ? `:${encodeURIComponent(appSecret)}` : "";
+      const appDbUrl = `postgresql://progresseye_app${appAuth}@${urlObj.hostname}:${urlObj.port || "5432"}${urlObj.pathname}`;
+
+      const appPrisma = new PrismaClient({ datasources: { db: { url: appDbUrl } } });
+      await appPrisma.$connect();
+
+      const rlsOtherSchoolId = uuidv7();
+      await prisma.school.create({
+        data: {
+          id: rlsOtherSchoolId,
+          name: "RLS Feature Isolation Probe",
+          slug: `rls-feat-${Date.now().toString().slice(-5)}`,
+          isActive: true,
+        },
+      });
+
+      try {
+        await appPrisma.$transaction(async (tx) => {
+          await tx.$executeRaw`SELECT set_config('app.current_school_id', ${schoolAId}, true);`;
+          const schoolAFeatures = await tx.schoolFeature.findMany({
+            select: { schoolId: true, featureKey: true, isEnabled: true },
+          });
+          expect(
+            schoolAFeatures.some((f) => f.featureKey === "biometric_attendance" && f.isEnabled),
+          ).toBe(true);
+          expect(schoolAFeatures.every((f) => f.schoolId === schoolAId)).toBe(true);
+        });
+
+        await appPrisma.$transaction(async (tx) => {
+          await tx.$executeRaw`SELECT set_config('app.current_school_id', ${rlsOtherSchoolId}, true);`;
+          const otherFeatures = await tx.schoolFeature.findMany({
+            where: { schoolId: schoolAId },
+            select: { id: true },
+          });
+          expect(otherFeatures).toHaveLength(0);
+        });
+      } finally {
+        await appPrisma.$disconnect();
+      }
+    });
+
+    it("Validation parity: GET /platform/schools and POST /platform/schools return 400 VALIDATION_ERROR with invalidParams", async () => {
+      if (!dbAvailable) {
+        if (process.env.CI) throw new Error("Database is required in CI");
+        return;
+      }
+
+      const badQuery = await request(app.getHttpServer())
+        .get("/api/v1/platform/schools?limit=101")
+        .set("Authorization", `Bearer ${platformAdminToken}`)
+        .expect(400);
+      expect(badQuery.body.code).toBe("VALIDATION_ERROR");
+      expect(badQuery.body.invalidParams).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ name: "limit", reason: expect.any(String) }),
+        ]),
+      );
+
+      const badProvision = await request(app.getHttpServer())
+        .post("/api/v1/platform/schools")
+        .set("Authorization", `Bearer ${platformAdminToken}`)
+        .send({ name: "", slug: "INVALID SLUG!" })
+        .expect(400);
+      expect(badProvision.body.code).toBe("VALIDATION_ERROR");
+      expect(badProvision.body.invalidParams).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ name: "slug", reason: expect.any(String) }),
+        ]),
+      );
     });
   });
 });

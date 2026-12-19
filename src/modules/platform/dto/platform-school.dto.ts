@@ -1,4 +1,6 @@
+import { createZodDto } from "nestjs-zod";
 import { z } from "zod";
+import { FEATURE_CATALOG, featureConfigSchema } from "../domain/feature-catalog";
 
 export const CreateSchoolSchema = z.object({
   name: z
@@ -19,7 +21,7 @@ export const CreateSchoolSchema = z.object({
   planSlug: z.string().trim().min(1).max(64).optional(),
 });
 
-export type CreateSchoolDto = z.infer<typeof CreateSchoolSchema>;
+export class CreateSchoolDto extends createZodDto(CreateSchoolSchema) {}
 
 export const CreatePrincipalInviteSchema = z.object({
   email: z.string().trim().email("Valid email address is required.").toLowerCase(),
@@ -27,7 +29,7 @@ export const CreatePrincipalInviteSchema = z.object({
   lastName: z.string().trim().min(1).max(100).optional(),
 });
 
-export type CreatePrincipalInviteDto = z.infer<typeof CreatePrincipalInviteSchema>;
+export class CreatePrincipalInviteDto extends createZodDto(CreatePrincipalInviteSchema) {}
 
 export const ListSchoolsQuerySchema = z.object({
   page: z.coerce.number().int().min(1).default(1),
@@ -35,4 +37,83 @@ export const ListSchoolsQuerySchema = z.object({
   search: z.string().trim().max(64).optional(),
 });
 
-export type ListSchoolsQueryDto = z.infer<typeof ListSchoolsQuerySchema>;
+export class ListSchoolsQueryDto extends createZodDto(ListSchoolsQuerySchema) {}
+
+export const PlatformSchoolPlanSchema = z.object({
+  slug: z.string(),
+  name: z.string(),
+});
+
+export class PlatformSchoolPlanDto extends createZodDto(PlatformSchoolPlanSchema) {}
+
+export const PlatformSchoolFeatureSchema = z.object({
+  featureKey: z.enum(FEATURE_CATALOG),
+  isEnabled: z.boolean(),
+});
+
+export class PlatformSchoolFeatureDto extends createZodDto(PlatformSchoolFeatureSchema) {}
+
+export const PlatformSchoolListItemSchema = z.object({
+  id: z.string().uuid(),
+  name: z.string(),
+  slug: z.string(),
+  plan: PlatformSchoolPlanSchema.nullable(),
+  isActive: z.boolean(),
+  createdAt: z.string(),
+  features: z.array(PlatformSchoolFeatureSchema),
+});
+
+export class PlatformSchoolListItemDto extends createZodDto(PlatformSchoolListItemSchema) {}
+
+export const PlatformSchoolListResponseSchema = z.object({
+  items: z.array(PlatformSchoolListItemSchema),
+  total: z.number().int(),
+  page: z.number().int(),
+  limit: z.number().int(),
+});
+
+export class PlatformSchoolListResponseDto extends createZodDto(PlatformSchoolListResponseSchema) {}
+
+export const PlatformSchoolProvisionResponseSchema = z.object({
+  id: z.string().uuid(),
+  name: z.string(),
+  slug: z.string(),
+  organizationId: z.string().uuid().nullable(),
+});
+
+export class PlatformSchoolProvisionResponseDto extends createZodDto(
+  PlatformSchoolProvisionResponseSchema,
+) {}
+
+export const PlatformReseedRolesResponseSchema = z.object({
+  success: z.boolean(),
+  schoolId: z.string().uuid(),
+  reseededRoles: z.number().int(),
+});
+
+export class PlatformReseedRolesResponseDto extends createZodDto(
+  PlatformReseedRolesResponseSchema,
+) {}
+
+export const PlatformPrincipalInviteResponseSchema = z.object({
+  email: z.string().email(),
+  expiresAt: z.string(),
+  message: z.string(),
+});
+
+export class PlatformPrincipalInviteResponseDto extends createZodDto(
+  PlatformPrincipalInviteResponseSchema,
+) {}
+
+export const PlatformToggleFeatureResponseSchema = z.object({
+  id: z.string().uuid(),
+  schoolId: z.string().uuid(),
+  featureKey: z.string(),
+  isEnabled: z.boolean(),
+  config: featureConfigSchema.nullable(),
+  updatedAt: z.string(),
+});
+
+export class PlatformToggleFeatureResponseDto extends createZodDto(
+  PlatformToggleFeatureResponseSchema,
+) {}
