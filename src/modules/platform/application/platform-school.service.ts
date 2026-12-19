@@ -18,7 +18,11 @@ import { RoleService } from "../../identity/application/role.service";
 import { TokenService } from "../../identity/domain/token.service";
 import { AuthEmailNotificationService } from "../../identity/infra/auth-email-notification.service";
 import { FeatureCacheService } from "../domain/feature-cache.service";
-import { isValidFeatureKey, type ToggleFeatureDto } from "../domain/feature-catalog";
+import {
+  FEATURE_CATALOG,
+  isValidFeatureKey,
+  type ToggleFeatureDto,
+} from "../domain/feature-catalog";
 import type {
   CreatePrincipalInviteDto,
   CreateSchoolDto,
@@ -323,12 +327,9 @@ export class PlatformSchoolService {
             );
 
             return {
-              id: invite.id,
-              schoolId,
-              role: "principal",
               email: dto.email,
               expiresAt,
-              message: "Invitation successfully dispatched.",
+              message: "If eligible, an invitation has been dispatched.",
             };
           },
           { operationName: "CREATE_PRINCIPAL_INVITE" },
@@ -429,14 +430,20 @@ export class PlatformSchoolService {
    * Lists provisioned school tenants across tenants (paginated) as progresseye_app.
    * Clears app.current_school_id inside the transaction so schools_tenant_isolation
    * exposes active schools under FORCE RLS while excluding SYSTEM_TENANT_ID.
+   * Reads each returned school's school_features under withPlatformTenant (bounded page max 100)
+   * and returns all five canonical feature keys in fixed catalog order.
    */
-  async listSchools(query: ListSchoolsQueryDto) {
+  async listSchools(
+    query: ListSchoolsQueryDto,
+    actorUserId: string,
+    meta: { ip: string; userAgent?: string },
+  ) {
     const page = query.page ?? 1;
     const limit = query.limit ?? 20;
     const skip = (page - 1) * limit;
     const search = query.search?.trim();
 
-    return this.prisma.$transaction(async (tx) => {
+    const pageResult = await this.prisma.$transaction(async (tx) => {
       await tx.$executeRaw`SELECT set_config('app.current_school_id', '', true)`;
 
       if (search) {
@@ -540,5 +547,65 @@ export class PlatformSchoolService {
         limit,
       };
     });
+
+    if (pageResult.items.length === 0) {
+      return {
+        ...pageResult,
+        items: [],
+      };
+    }
+
+    const clientIpHash = hmacHash(meta.ip || "127.0.0.1", this.hmacSecret);
+    const featureMapBySchool = new Map<string, Map<string, boolean>>();
+    const BATCH_SIZE = 10;
+
+    await this.tenantContext.run(
+      {
+        schoolId: SYSTEM_TENANT_ID,
+        userId: actorUserId,
+        isPlatform: true,
+        clientIpHash,
+      },
+      async () => {
+        for (let i = 0; i < pageResult.items.length; i += BATCH_SIZE) {
+          const batch = pageResult.items.slice(i, i + BATCH_SIZE);
+          const batchResults = await Promise.all(
+            batch.map(async (school) => {
+              const rows = await this.prisma.withPlatformTenant(
+                school.id,
+                async (tx) =>
+                  tx.schoolFeature.findMany({
+                    where: { schoolId: school.id },
+                    select: { featureKey: true, isEnabled: true },
+                  }),
+                { operationName: "PLATFORM_SCHOOL_FEATURES_READ", clientIpHash },
+              );
+              const perSchoolMap = new Map<string, boolean>();
+              for (const row of rows) {
+                perSchoolMap.set(row.featureKey, row.isEnabled);
+              }
+              return [school.id, perSchoolMap] as const;
+            }),
+          );
+          for (const [id, perSchoolMap] of batchResults) {
+            featureMapBySchool.set(id, perSchoolMap);
+          }
+        }
+      },
+    );
+
+    return {
+      ...pageResult,
+      items: pageResult.items.map((item) => {
+        const schoolFeatures = featureMapBySchool.get(item.id);
+        return {
+          ...item,
+          features: FEATURE_CATALOG.map((featureKey) => ({
+            featureKey,
+            isEnabled: schoolFeatures?.get(featureKey) ?? false,
+          })),
+        };
+      }),
+    };
   }
 }

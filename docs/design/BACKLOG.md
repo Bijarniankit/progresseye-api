@@ -236,6 +236,21 @@ Deferred maintenance chores and dependency upgrades scheduled for execution at t
 - **Checklist Item**:
   - Add a paginated pending-invites list endpoint (e.g., `GET /api/v1/identity/invites`) guarded by `tenancy.invite.read` (or equivalent) before wiring the invite revocation workflow.
 
+### 42. Platform Principal Invites List Endpoint Needed for Future Invite Revocation
+- **Context**: `POST /api/v1/platform/schools/:id/invites` now returns the unified `{ email, expiresAt, message }` shape across existing-user and new-invite branches and no longer exposes `invite.id` in the creation response.
+- **Checklist Item**:
+  - Add a platform pending-principal-invites list endpoint before wiring any future platform principal-invite revocation UI.
+
+### 43. Timing Parity Between Existing-User and New-Invite Paths on `POST /api/v1/platform/schools/:id/invites`
+- **Context**: `PlatformSchoolService.createPrincipalInvite` returns the identical response payload and message for existing users and new invitations, but skips `schoolInvite.create` and email dispatch when the target email already belongs to an active user in the school, leaving an observable latency difference.
+- **Checklist Item**:
+  - Equalize branch work (or move email dispatch to an async outbox after commit) if strict timing parity is required for platform admins.
+
+### 44. Do Not Dereference `school_features.config.webhookUrl` Without SSRF Egress Protection
+- **Context**: `featureConfigSchema.webhookUrl` now enforces `https://`, caps length at 255 characters, and rejects loopback/private/link-local/internal hosts and IP literals at input validation time (`FEATURE_CATALOG` Phase 14d-0). Currently no API service, queue, or BullMQ worker reads or calls `webhookUrl`.
+- **Checklist Item**:
+  - **Hard Security Warning:** Before any future worker or HTTP client dereferences `webhookUrl`, implement DNS resolution IP verification (pin resolved public IP at connect time / block private CIDR answers after DNS lookup to prevent DNS rebinding) and outbound network egress restrictions; never `fetch(webhookUrl)` directly from application servers.
+
 
 
 

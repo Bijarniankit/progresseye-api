@@ -673,5 +673,51 @@ describe("Phase 13b-1: Platform Auth E2E Suite", () => {
         .expect(200);
       expect(enableRes.body.accessToken).toBeDefined();
     });
+
+    it("Validation parity: platform auth endpoints return 400 VALIDATION_ERROR with invalidParams after createZodDto conversion", async () => {
+      const loginBad = await request(app.getHttpServer())
+        .post("/api/v1/platform/auth/login")
+        .send({ email: "not-email", password: "" })
+        .expect(400);
+      expect(loginBad.body.code).toBe("VALIDATION_ERROR");
+      expect(loginBad.body.invalidParams).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ name: "email", reason: expect.any(String) }),
+        ]),
+      );
+
+      const firstLoginBad = await request(app.getHttpServer())
+        .post("/api/v1/platform/auth/first-login-password")
+        .send({ newPassword: "short" })
+        .expect(400);
+      expect(firstLoginBad.body.code).toBe("VALIDATION_ERROR");
+      expect(firstLoginBad.body.invalidParams).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ name: "newPassword", reason: expect.any(String) }),
+        ]),
+      );
+
+      const enableBad = await request(app.getHttpServer())
+        .post("/api/v1/platform/auth/2fa/enable")
+        .send({ code: "12" })
+        .expect(400);
+      expect(enableBad.body.code).toBe("VALIDATION_ERROR");
+      expect(enableBad.body.invalidParams).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ name: "code", reason: expect.any(String) }),
+        ]),
+      );
+
+      const verifyBad = await request(app.getHttpServer())
+        .post("/api/v1/platform/auth/2fa/verify")
+        .send({ code: "12" })
+        .expect(400);
+      expect(verifyBad.body.code).toBe("VALIDATION_ERROR");
+      expect(verifyBad.body.invalidParams).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ name: "code", reason: expect.any(String) }),
+        ]),
+      );
+    });
   });
 });

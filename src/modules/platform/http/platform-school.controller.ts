@@ -21,14 +21,19 @@ import { ZodValidationPipe } from "../../../common/pipes/zod-validation.pipe";
 import { JwtAuthGuard } from "../../identity/http/guards/jwt-auth.guard";
 import { TenantContextInterceptor } from "../../identity/http/interceptors/tenant-context.interceptor";
 import { PlatformSchoolService } from "../application/platform-school.service";
-import { type ToggleFeatureDto, toggleFeatureSchema } from "../domain/feature-catalog";
+import { ToggleFeatureDto, toggleFeatureSchema } from "../domain/feature-catalog";
 import {
-  type CreatePrincipalInviteDto,
+  CreatePrincipalInviteDto,
   CreatePrincipalInviteSchema,
-  type CreateSchoolDto,
+  CreateSchoolDto,
   CreateSchoolSchema,
-  type ListSchoolsQueryDto,
+  ListSchoolsQueryDto,
   ListSchoolsQuerySchema,
+  PlatformPrincipalInviteResponseDto,
+  PlatformReseedRolesResponseDto,
+  PlatformSchoolListResponseDto,
+  PlatformSchoolProvisionResponseDto,
+  PlatformToggleFeatureResponseDto,
 } from "../dto/platform-school.dto";
 import { PlatformGuard } from "../guards/platform.guard";
 
@@ -52,11 +57,21 @@ export class PlatformSchoolController {
   @Get()
   @RequirePermission("read", "platform.school")
   @ApiOperation({ summary: "List active provisioned school tenants (paginated)" })
-  @ApiResponse({ status: 200, description: "Paginated active school list" })
+  @ApiResponse({
+    status: 200,
+    description: "Paginated active school list",
+    type: PlatformSchoolListResponseDto,
+  })
   async listSchools(
     @Query(new ZodValidationPipe(ListSchoolsQuerySchema)) query: ListSchoolsQueryDto,
+    @Req() req: AuthenticatedPlatformRequest,
   ) {
-    return this.platformSchoolService.listSchools(query);
+    const clientIp = req.ip || "127.0.0.1";
+    const userAgent = req.headers["user-agent"];
+    return this.platformSchoolService.listSchools(query, req.user.userId, {
+      ip: clientIp,
+      userAgent,
+    });
   }
 
   @Post()
@@ -68,7 +83,11 @@ export class PlatformSchoolController {
   @ApiOperation({
     summary: "Provision a new tenant school with SECURITY DEFINER and built-in roles",
   })
-  @ApiResponse({ status: 201, description: "School provisioned successfully" })
+  @ApiResponse({
+    status: 201,
+    description: "School provisioned successfully",
+    type: PlatformSchoolProvisionResponseDto,
+  })
   @ApiResponse({ status: 400, description: "Validation error or reserved slug" })
   @ApiResponse({ status: 403, description: "Forbidden: platform administrative scope required" })
   @ApiResponse({ status: 409, description: "Conflict: school slug already exists" })
@@ -91,7 +110,11 @@ export class PlatformSchoolController {
     "Role reseed audited atomically inside withPlatformTenant and PlatformAuditService",
   )
   @ApiOperation({ summary: "Reseed/repair 12 built-in roles for a tenant school" })
-  @ApiResponse({ status: 200, description: "Roles reseeded successfully" })
+  @ApiResponse({
+    status: 200,
+    description: "Roles reseeded successfully",
+    type: PlatformReseedRolesResponseDto,
+  })
   @ApiResponse({ status: 403, description: "Forbidden: platform administrative scope required" })
   @ApiResponse({ status: 404, description: "School not found" })
   async reseedRoles(@Param("id") id: string, @Req() req: AuthenticatedPlatformRequest) {
@@ -110,7 +133,11 @@ export class PlatformSchoolController {
     "Principal invite creation audited atomically inside withPlatformTenant",
   )
   @ApiOperation({ summary: "Create and dispatch principal onboarding invite for a tenant school" })
-  @ApiResponse({ status: 201, description: "Principal invitation created and dispatched" })
+  @ApiResponse({
+    status: 201,
+    description: "Principal invitation request accepted",
+    type: PlatformPrincipalInviteResponseDto,
+  })
   @ApiResponse({ status: 400, description: "Validation error or invalid target school" })
   @ApiResponse({ status: 403, description: "Forbidden: platform administrative scope required" })
   @ApiResponse({ status: 404, description: "School not found" })
@@ -132,7 +159,11 @@ export class PlatformSchoolController {
   @RequirePermission("manage", "platform.plan")
   @AuditHandledInTransaction("Feature toggle audited atomically inside withPlatformTenant")
   @ApiOperation({ summary: "Enable or disable a feature flag for a tenant school" })
-  @ApiResponse({ status: 200, description: "Feature flag updated successfully" })
+  @ApiResponse({
+    status: 200,
+    description: "Feature flag updated successfully",
+    type: PlatformToggleFeatureResponseDto,
+  })
   @ApiResponse({ status: 400, description: "Unknown feature key or invalid config schema" })
   @ApiResponse({ status: 403, description: "Forbidden: platform administrative scope required" })
   @ApiResponse({ status: 404, description: "School not found" })
