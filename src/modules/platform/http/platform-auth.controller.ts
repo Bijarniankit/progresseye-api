@@ -18,6 +18,8 @@ import {
   Platform2FaEnableSchema,
   type Platform2FaVerifyDto,
   Platform2FaVerifySchema,
+  type PlatformFirstLoginPasswordDto,
+  PlatformFirstLoginPasswordSchema,
   type PlatformLoginDto,
   PlatformLoginSchema,
 } from "../dto/platform-auth.dto";
@@ -55,6 +57,31 @@ export class PlatformAuthController {
     const clientIp = req.ip || "127.0.0.1";
     const userAgent = req.headers["user-agent"];
     return this.platformAuthService.login(dto, { ip: clientIp, userAgent });
+  }
+
+  @Post("first-login-password")
+  @Public(
+    "Platform first-login forced password change; requires temporary platform_pwd_change_pending scope token",
+  )
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary: "Change initial password and proceed to mandatory platform 2FA step",
+  })
+  @ApiResponse({
+    status: 200,
+    description: "Password updated; returns 2FA challenge or setup token",
+  })
+  @ApiResponse({ status: 400, description: "Password fails policy, strength, or breach check" })
+  @ApiResponse({ status: 401, description: "Unauthorized or invalid temporary token" })
+  async firstLoginPassword(
+    @Body(new ZodValidationPipe(PlatformFirstLoginPasswordSchema))
+    dto: PlatformFirstLoginPasswordDto,
+    @Req() req: FastifyRequest,
+  ) {
+    const token = extractBearerToken(req);
+    const clientIp = req.ip || "127.0.0.1";
+    const userAgent = req.headers["user-agent"];
+    return this.platformAuthService.firstLoginPassword(token, dto, { ip: clientIp, userAgent });
   }
 
   @Post("2fa/setup")

@@ -45,6 +45,7 @@ exports[`Route Permission Coverage (Phase 13) should match committed routes snap
   "POST   /api/v1/platform/auth/2fa/enable              PlatformAuthController.enable2Fa                      PUBLIC: Platform 2FA enrollment completion; requires temporary platform_2fa_setup_pending scope token",
   "POST   /api/v1/platform/auth/2fa/setup               PlatformAuthController.setup2Fa                       PUBLIC: Platform 2FA secret generation; requires temporary platform_2fa_setup_pending scope token",
   "POST   /api/v1/platform/auth/2fa/verify              PlatformAuthController.verify2Fa                      PUBLIC: Platform 2FA challenge completion; requires temporary platform_2fa_pending scope token",
+  "POST   /api/v1/platform/auth/first-login-password    PlatformAuthController.firstLoginPassword             PUBLIC: Platform first-login forced password change; requires temporary platform_pwd_change_pending scope token",
   "POST   /api/v1/platform/auth/login                   PlatformAuthController.login                          PUBLIC: Global platform admin authentication; verifies credentials and issues 2FA challenge token",
   "POST   /api/v1/platform/schools                      PlatformSchoolController.provisionSchool                RBAC: platform.school.create",
   "POST   /api/v1/platform/schools/:id/invites          PlatformSchoolController.createInvite                   RBAC: platform.invite.create",

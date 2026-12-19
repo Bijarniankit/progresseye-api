@@ -1439,6 +1439,27 @@
         ]
       }
     },
+    "/api/v1/platform/auth/first-login-password": {
+      "post": {
+        "operationId": "PlatformAuthController_firstLoginPassword",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "Password updated; returns 2FA challenge or setup token"
+          },
+          "400": {
+            "description": "Password fails policy, strength, or breach check"
+          },
+          "401": {
+            "description": "Unauthorized or invalid temporary token"
+          }
+        },
+        "summary": "Change initial password and proceed to mandatory platform 2FA step",
+        "tags": [
+          "Platform Auth"
+        ]
+      }
+    },
     "/api/v1/platform/auth/2fa/setup": {
       "post": {
         "operationId": "PlatformAuthController_setup2Fa",

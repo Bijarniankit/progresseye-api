@@ -189,6 +189,26 @@ export class TokenService {
   }
 
   /**
+   * Signs a 15-minute temporary token restricted to platform first-login password change.
+   */
+  async createTemporaryPlatformPasswordChangeToken(claims: {
+    userId: string;
+  }): Promise<{ token: string; expiresIn: number }> {
+    const expiresInSeconds = 15 * 60; // 15 minutes
+    const token = await new SignJWT({
+      schoolId: SYSTEM_TENANT_ID,
+      scope: "platform_pwd_change_pending",
+    })
+      .setSubject(claims.userId)
+      .setProtectedHeader({ alg: "HS256", kid: this.jwtKid })
+      .setIssuedAt()
+      .setExpirationTime(`${expiresInSeconds}s`)
+      .sign(this.jwtSecret);
+
+    return { token, expiresIn: expiresInSeconds };
+  }
+
+  /**
    * Signs a 15-minute access token for platform admin with scope: "platform".
    */
   async createPlatformAccessToken(claims: {
@@ -249,6 +269,7 @@ export class TokenService {
       const scope = (payload.scope as string) || "access";
       if (
         scope === "pwd_change_pending" ||
+        scope === "platform_pwd_change_pending" ||
         scope === "2fa_pending" ||
         scope === "2fa_setup_pending" ||
         scope === "platform_2fa_pending" ||

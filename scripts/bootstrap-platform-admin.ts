@@ -186,7 +186,7 @@ async function main() {
       console.log(`User ID:           ${user.id}`);
       console.log(`Email:             ${email}`);
       console.log(`One-Time Password: ${oneTimePassword}`);
-      console.log("Note: 2FA enrollment is mandatory upon first login.");
+      console.log("Note: Password change and 2FA enrollment are mandatory upon first login.");
       console.log("Save this password now; it will NOT be displayed again.");
       console.log("==========================================================");
     });

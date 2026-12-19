@@ -48,7 +48,7 @@ export class JwtAuthGuard implements CanActivate {
       });
     }
 
-    if (claims.scope === "pwd_change_pending") {
+    if (claims.scope === "pwd_change_pending" || claims.scope === "platform_pwd_change_pending") {
       throw new ForbiddenException({
         code: ErrorCode.PASSWORD_CHANGE_REQUIRED,
         message: "Password change required before accessing this resource.",

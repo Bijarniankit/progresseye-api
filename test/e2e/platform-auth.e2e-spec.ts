@@ -547,5 +547,131 @@ describe("Phase 13b-1: Platform Auth E2E Suite", () => {
         .expect(403);
       expect(setupMeRes.body.code).toBe("TWO_FACTOR_REQUIRED");
     });
+
+    it("Forced password change: login with mustChangePassword returns platform_pwd_change_pending, blocks other routes, rejects weak password, clears flag and chains to 2FA", async () => {
+      if (!dbAvailable) {
+        if (process.env.CI) throw new Error("Database is required in CI");
+        return;
+      }
+
+      const forcedAdminId = uuidv7();
+      const forcedEmail = `forced-platform-${Date.now()}@progresseye.internal`;
+      const tempPass = "TempBootPass123!#";
+      const finalPass = "BrandNewPlatform#2026!";
+      const tempHash = await argon2.hash(tempPass);
+      const platformAdminRole = await prisma.role.findFirst({
+        where: { schoolId: SYSTEM_TENANT_ID, slug: "platform_admin" },
+      });
+
+      await prisma.user.create({
+        data: {
+          id: forcedAdminId,
+          schoolId: SYSTEM_TENANT_ID,
+          email: forcedEmail,
+          passwordHash: tempHash,
+          firstName: "Forced",
+          lastName: "PlatformAdmin",
+          isActive: true,
+          mustChangePassword: true,
+          isTwoFactorEnabled: false,
+        },
+      });
+      await prisma.userRole.create({
+        data: {
+          schoolId: SYSTEM_TENANT_ID,
+          userId: forcedAdminId,
+          roleId: platformAdminRole!.id,
+        },
+      });
+
+      // Pre-existing active session must be revoked after first-login password change
+      const oldSessionId = uuidv7();
+      await prisma.session.create({
+        data: {
+          id: oldSessionId,
+          schoolId: SYSTEM_TENANT_ID,
+          userId: forcedAdminId,
+          tokenHash: tokenService.hashToken(`old-plat-sess-${Date.now()}`),
+          familyId: uuidv7(),
+          expiresAt: new Date(Date.now() + 3600000),
+        },
+      });
+
+      // 1. Login returns platform_pwd_change_pending
+      const loginRes = await request(app.getHttpServer())
+        .post("/api/v1/platform/auth/login")
+        .set("X-Forwarded-For", "198.51.100.240")
+        .send({ email: forcedEmail, password: tempPass })
+        .expect(200);
+      expect(loginRes.body.scope).toBe("platform_pwd_change_pending");
+      expect(loginRes.body.mustChangePassword).toBe(true);
+      expect(loginRes.body.requires2Fa).toBe(false);
+      expect(loginRes.body.accessToken).toBeUndefined();
+      const pwdToken = loginRes.body.temporaryToken as string;
+
+      // 2. Pending token cannot reach JwtAuthGuard routes (403 PASSWORD_CHANGE_REQUIRED) or 2FA routes (401)
+      const blockedSchools = await request(app.getHttpServer())
+        .get("/api/v1/platform/schools")
+        .set("Authorization", `Bearer ${pwdToken}`)
+        .expect(403);
+      expect(blockedSchools.body.code).toBe("PASSWORD_CHANGE_REQUIRED");
+
+      const blockedMe = await request(app.getHttpServer())
+        .get("/api/v1/auth/me")
+        .set("Authorization", `Bearer ${pwdToken}`)
+        .expect(403);
+      expect(blockedMe.body.code).toBe("PASSWORD_CHANGE_REQUIRED");
+
+      await request(app.getHttpServer())
+        .post("/api/v1/platform/auth/2fa/setup")
+        .set("Authorization", `Bearer ${pwdToken}`)
+        .send({})
+        .expect(401);
+
+      // 3. Weak password is rejected with 400 BAD_REQUEST / VALIDATION_ERROR
+      const weakRes = await request(app.getHttpServer())
+        .post("/api/v1/platform/auth/first-login-password")
+        .set("Authorization", `Bearer ${pwdToken}`)
+        .send({ newPassword: "password1234" })
+        .expect(400);
+      expect(["BAD_REQUEST", "VALIDATION_ERROR"]).toContain(weakRes.body.code);
+
+      // 4. Valid new password clears flag, revokes old session, audits, and transitions to 2FA setup (no accessToken yet)
+      const changeRes = await request(app.getHttpServer())
+        .post("/api/v1/platform/auth/first-login-password")
+        .set("Authorization", `Bearer ${pwdToken}`)
+        .set("X-Forwarded-For", "198.51.100.241")
+        .send({ newPassword: finalPass })
+        .expect(200);
+      expect(changeRes.body.mustChangePassword).toBe(false);
+      expect(changeRes.body.requires2Fa).toBe(true);
+      expect(changeRes.body.scope).toBe("platform_2fa_setup_pending");
+      expect(changeRes.body.accessToken).toBeUndefined();
+
+      const updatedUser = await prisma.user.findUnique({ where: { id: forcedAdminId } });
+      expect(updatedUser?.mustChangePassword).toBe(false);
+
+      const revokedSession = await prisma.session.findUnique({ where: { id: oldSessionId } });
+      expect(revokedSession?.revokedAt).not.toBeNull();
+
+      const auditRow = await prisma.platformAuditLog.findFirst({
+        where: { resourceId: forcedAdminId, action: "PLATFORM_FIRST_LOGIN_PASSWORD_CHANGE" },
+      });
+      expect(auditRow).not.toBeNull();
+
+      // 5. Completing 2FA setup with the returned temporaryToken issues the platform access token
+      const setupRes = await request(app.getHttpServer())
+        .post("/api/v1/platform/auth/2fa/setup")
+        .set("Authorization", `Bearer ${changeRes.body.temporaryToken}`)
+        .send({})
+        .expect(200);
+
+      const enableRes = await request(app.getHttpServer())
+        .post("/api/v1/platform/auth/2fa/enable")
+        .set("Authorization", `Bearer ${changeRes.body.temporaryToken}`)
+        .send({ code: totpService.generateCode(setupRes.body.secret) })
+        .expect(200);
+      expect(enableRes.body.accessToken).toBeDefined();
+    });
   });
 });

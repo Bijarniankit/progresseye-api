@@ -26,3 +26,9 @@ export const Platform2FaEnableSchema = z.object({
 });
 
 export type Platform2FaEnableDto = z.infer<typeof Platform2FaEnableSchema>;
+
+export const PlatformFirstLoginPasswordSchema = z.object({
+  newPassword: z.string().min(12, "New password must be at least 12 characters").max(128),
+});
+
+export type PlatformFirstLoginPasswordDto = z.infer<typeof PlatformFirstLoginPasswordSchema>;
