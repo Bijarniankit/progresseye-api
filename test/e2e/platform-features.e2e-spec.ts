@@ -359,6 +359,11 @@ describe("Phase 13b-2b: Feature Flags, Subscription Plans & AuditInterceptor E2E
         "https://127.0.0.1/webhook",
         "https://169.254.169.254/latest/meta-data",
         "https://worker.internal/webhook",
+        "https://[::ffff:7f00:1]/webhook",
+        "https://[::ffff:a00:1]/webhook",
+        "https://[::ffff:127.0.0.1]/webhook",
+        "https://2130706433/webhook",
+        "https://0177.0.0.1/webhook",
       ]) {
         const badWebhookRes = await request(app.getHttpServer())
           .put(`/api/v1/platform/schools/${schoolAId}/features/biometric_attendance`)
@@ -1009,11 +1014,18 @@ describe("Phase 13b-2b: Feature Flags, Subscription Plans & AuditInterceptor E2E
       expect(new Set(combinedIds).size).toBe(combinedIds.length);
       expect(combinedIds).not.toContain(SYSTEM_TENANT_ID);
 
-      // Verify NULL plan handled cleanly and all 5 canonical features returned accurately
+      // Verify NULL plan handled cleanly and all 5 canonical features returned accurately without audit spam
+      const featAuditBefore = await prisma.platformAuditLog.count({
+        where: { action: "PLATFORM_SCHOOL_FEATURES_READ" },
+      });
       const searchNullPlan = await request(app.getHttpServer())
         .get(`/api/v1/platform/schools?search=${schoolSlug}`)
         .set("Authorization", `Bearer ${platformAdminToken}`)
         .expect(200);
+      const featAuditAfter = await prisma.platformAuditLog.count({
+        where: { action: "PLATFORM_SCHOOL_FEATURES_READ" },
+      });
+      expect(featAuditAfter).toBe(featAuditBefore);
       expect(searchNullPlan.body.items).toHaveLength(1);
       expect(searchNullPlan.body.items[0].plan).toBeNull();
       expect(searchNullPlan.body.items[0].features).toEqual([

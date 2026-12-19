@@ -578,7 +578,7 @@ export class PlatformSchoolService {
                     where: { schoolId: school.id },
                     select: { featureKey: true, isEnabled: true },
                   }),
-                { operationName: "PLATFORM_SCHOOL_FEATURES_READ", clientIpHash },
+                { operationName: "PLATFORM_SCHOOL_FEATURES_READ", clientIpHash, skipAudit: true },
               );
               const perSchoolMap = new Map<string, boolean>();
               for (const row of rows) {

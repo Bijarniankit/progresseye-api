@@ -241,17 +241,37 @@ export class PlatformAuthService {
     }
 
     const newHash = await this.passwordService.hash(dto.newPassword);
-    await this.sessionRepository.updateUserPassword(SYSTEM_TENANT_ID, user.id, newHash);
-    await this.sessionRepository.revokeAllUserSessions(SYSTEM_TENANT_ID, user.id);
-
-    await this.platformAuditService.recordEvent({
-      actorUserId: user.id,
-      action: "PLATFORM_FIRST_LOGIN_PASSWORD_CHANGE",
-      resource: "user",
-      resourceId: user.id,
-      payload: { userId: user.id },
-      clientIp: meta.ip,
-      userAgent: meta.userAgent,
+    await this.prisma.withTenant(SYSTEM_TENANT_ID, async (tx) => {
+      await tx.user.update({
+        where: { id: user.id, schoolId: SYSTEM_TENANT_ID },
+        data: {
+          passwordHash: newHash,
+          mustChangePassword: false,
+          updatedAt: new Date(),
+        },
+      });
+      await tx.session.updateMany({
+        where: {
+          schoolId: SYSTEM_TENANT_ID,
+          userId: user.id,
+          revokedAt: null,
+        },
+        data: {
+          revokedAt: new Date(),
+        },
+      });
+      await this.platformAuditService.recordEvent(
+        {
+          actorUserId: user.id,
+          action: "PLATFORM_FIRST_LOGIN_PASSWORD_CHANGE",
+          resource: "user",
+          resourceId: user.id,
+          payload: { userId: user.id },
+          clientIp: meta.ip,
+          userAgent: meta.userAgent,
+        },
+        tx,
+      );
     });
 
     const nextScopeSetup = !user.isTwoFactorEnabled;

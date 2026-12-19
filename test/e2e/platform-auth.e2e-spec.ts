@@ -12,6 +12,7 @@ import { PrismaService } from "../../src/infra/prisma/prisma.service";
 import { RoleService } from "../../src/modules/identity/application/role.service";
 import { TokenService } from "../../src/modules/identity/domain/token.service";
 import { TotpService } from "../../src/modules/identity/domain/totp.service";
+import { PlatformAuditService } from "../../src/modules/platform/application/platform-audit.service";
 
 jest.setTimeout(45000);
 
@@ -21,6 +22,7 @@ describe("Phase 13b-1: Platform Auth E2E Suite", () => {
   let roleService: RoleService;
   let tokenService: TokenService;
   let totpService: TotpService;
+  let platformAuditService: PlatformAuditService;
   let dbAvailable = false;
 
   const platformAdminUserId = uuidv7();
@@ -48,6 +50,7 @@ describe("Phase 13b-1: Platform Auth E2E Suite", () => {
     roleService = moduleFixture.get<RoleService>(RoleService);
     tokenService = moduleFixture.get<TokenService>(TokenService);
     totpService = moduleFixture.get<TotpService>(TotpService);
+    platformAuditService = moduleFixture.get<PlatformAuditService>(PlatformAuditService);
 
     try {
       await prisma.$connect();
@@ -616,6 +619,13 @@ describe("Phase 13b-1: Platform Auth E2E Suite", () => {
         .expect(403);
       expect(blockedSchools.body.code).toBe("PASSWORD_CHANGE_REQUIRED");
 
+      const blockedProvision = await request(app.getHttpServer())
+        .post("/api/v1/platform/schools")
+        .set("Authorization", `Bearer ${pwdToken}`)
+        .send({ name: "Blocked School", slug: "blocked-school" })
+        .expect(403);
+      expect(blockedProvision.body.code).toBe("PASSWORD_CHANGE_REQUIRED");
+
       const blockedMe = await request(app.getHttpServer())
         .get("/api/v1/auth/me")
         .set("Authorization", `Bearer ${pwdToken}`)
@@ -626,6 +636,18 @@ describe("Phase 13b-1: Platform Auth E2E Suite", () => {
         .post("/api/v1/platform/auth/2fa/setup")
         .set("Authorization", `Bearer ${pwdToken}`)
         .send({})
+        .expect(401);
+
+      await request(app.getHttpServer())
+        .post("/api/v1/platform/auth/2fa/enable")
+        .set("Authorization", `Bearer ${pwdToken}`)
+        .send({ code: "123456" })
+        .expect(401);
+
+      await request(app.getHttpServer())
+        .post("/api/v1/platform/auth/2fa/verify")
+        .set("Authorization", `Bearer ${pwdToken}`)
+        .send({ code: "123456" })
         .expect(401);
 
       // 3. Weak password is rejected with 400 BAD_REQUEST / VALIDATION_ERROR
@@ -659,6 +681,13 @@ describe("Phase 13b-1: Platform Auth E2E Suite", () => {
       });
       expect(auditRow).not.toBeNull();
 
+      // Replaying the same platform_pwd_change_pending token after success must be rejected (401)
+      await request(app.getHttpServer())
+        .post("/api/v1/platform/auth/first-login-password")
+        .set("Authorization", `Bearer ${pwdToken}`)
+        .send({ newPassword: "AnotherStrongPassword#2026!" })
+        .expect(401);
+
       // 5. Completing 2FA setup with the returned temporaryToken issues the platform access token
       const setupRes = await request(app.getHttpServer())
         .post("/api/v1/platform/auth/2fa/setup")
@@ -672,6 +701,82 @@ describe("Phase 13b-1: Platform Auth E2E Suite", () => {
         .send({ code: totpService.generateCode(setupRes.body.secret) })
         .expect(200);
       expect(enableRes.body.accessToken).toBeDefined();
+    });
+
+    it("Forced password change rollback: atomic transaction rolls back user password update and session revocation on audit write failure", async () => {
+      if (!dbAvailable) {
+        if (process.env.CI) throw new Error("Database is required in CI");
+        return;
+      }
+
+      const rbUserId = uuidv7();
+      const rbEmail = `rollback-platform-${Date.now()}@progresseye.internal`;
+      const tempPass = "TempRollbackPass123!#";
+      const tempHash = await argon2.hash(tempPass);
+      const platformAdminRole = await prisma.role.findFirst({
+        where: { schoolId: SYSTEM_TENANT_ID, slug: "platform_admin" },
+      });
+
+      await prisma.user.create({
+        data: {
+          id: rbUserId,
+          schoolId: SYSTEM_TENANT_ID,
+          email: rbEmail,
+          passwordHash: tempHash,
+          firstName: "Rollback",
+          lastName: "Admin",
+          isActive: true,
+          mustChangePassword: true,
+          isTwoFactorEnabled: false,
+        },
+      });
+      await prisma.userRole.create({
+        data: {
+          schoolId: SYSTEM_TENANT_ID,
+          userId: rbUserId,
+          roleId: platformAdminRole!.id,
+        },
+      });
+
+      const rbSessionId = uuidv7();
+      await prisma.session.create({
+        data: {
+          id: rbSessionId,
+          schoolId: SYSTEM_TENANT_ID,
+          userId: rbUserId,
+          tokenHash: tokenService.hashToken(`rb-sess-${Date.now()}`),
+          familyId: uuidv7(),
+          expiresAt: new Date(Date.now() + 3600000),
+        },
+      });
+
+      const loginRes = await request(app.getHttpServer())
+        .post("/api/v1/platform/auth/login")
+        .set("X-Forwarded-For", "198.51.100.242")
+        .send({ email: rbEmail, password: tempPass })
+        .expect(200);
+      const rbToken = loginRes.body.temporaryToken as string;
+
+      const auditSpy = jest
+        .spyOn(platformAuditService, "recordEvent")
+        .mockRejectedValueOnce(new Error("Simulated platform_audit_logs TX failure"));
+
+      try {
+        await request(app.getHttpServer())
+          .post("/api/v1/platform/auth/first-login-password")
+          .set("Authorization", `Bearer ${rbToken}`)
+          .send({ newPassword: "RollbackNewStrongPass#99" })
+          .expect(500);
+      } finally {
+        auditSpy.mockRestore();
+      }
+
+      const afterUser = await prisma.user.findUnique({ where: { id: rbUserId } });
+      expect(afterUser?.mustChangePassword).toBe(true);
+      expect(afterUser?.passwordHash).toBe(tempHash);
+
+      const afterSession = await prisma.session.findUnique({ where: { id: rbSessionId } });
+      expect(afterSession?.revokedAt).toBeNull();
     });
 
     it("Validation parity: platform auth endpoints return 400 VALIDATION_ERROR with invalidParams after createZodDto conversion", async () => {

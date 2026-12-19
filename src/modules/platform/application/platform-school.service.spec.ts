@@ -372,6 +372,14 @@ describe("PlatformSchoolService", () => {
         limit: 2,
       });
       expect(mockPrisma.withPlatformTenant).toHaveBeenCalledTimes(2);
+      expect(mockPrisma.withPlatformTenant).toHaveBeenCalledWith(
+        "school-1",
+        expect.any(Function),
+        expect.objectContaining({
+          operationName: "PLATFORM_SCHOOL_FEATURES_READ",
+          skipAudit: true,
+        }),
+      );
       expect(mockPrisma.school.findMany).toHaveBeenCalledWith(
         expect.objectContaining({
           orderBy: [{ createdAt: "desc" }, { id: "asc" }],
@@ -401,6 +409,14 @@ describe("PlatformSchoolService", () => {
         "https://192.168.1.10/webhook",
         "https://169.254.169.254/latest/meta-data",
         "https://[::1]/webhook",
+        "https://[::ffff:7f00:1]/webhook",
+        "https://[::ffff:a00:1]/webhook",
+        "https://[::ffff:127.0.0.1]/webhook",
+        "https://[0:0:0:0:0:ffff:7f00:1]/webhook",
+        "https://2130706433/webhook",
+        "https://0177.0.0.1/webhook",
+        "https://0x7f.0.0.1/webhook",
+        "https://127.1/webhook",
         "https://[fd00::1]/webhook",
         "https://worker.internal/hook",
         "https://service.local/hook",

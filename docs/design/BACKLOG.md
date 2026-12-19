@@ -251,6 +251,11 @@ Deferred maintenance chores and dependency upgrades scheduled for execution at t
 - **Checklist Item**:
   - **Hard Security Warning:** Before any future worker or HTTP client dereferences `webhookUrl`, implement DNS resolution IP verification (pin resolved public IP at connect time / block private CIDR answers after DNS lookup to prevent DNS rebinding) and outbound network egress restrictions; never `fetch(webhookUrl)` directly from application servers.
 
+### 45. Audit Strategy for Cross-Tenant Read Operations (`GET /platform/schools` `features`)
+- **Context**: `PlatformSchoolService.listSchools` invokes `PrismaService.withPlatformTenant` per returned school (bounded `limit <= 100`) with `{ skipAudit: true }` so listing 20–100 schools does not emit up to 100 `PLATFORM_SCHOOL_FEATURES_READ` rows into `platform_audit_logs` per page view.
+- **Checklist Item**:
+  - If compliance later mandates read auditing on school feature inspection, emit one request-level `PLATFORM_SCHOOL_LIST_READ` summary event (with page/count metadata) rather than N per-school `platform_audit_logs` rows.
+
 
 
 

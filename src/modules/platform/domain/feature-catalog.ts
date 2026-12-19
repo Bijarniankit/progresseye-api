@@ -41,17 +41,97 @@ function isDisallowedIpv4(ip: string): boolean {
   return false;
 }
 
-function isDisallowedIpv6(ip: string): boolean {
+function parseIpv6Words(ip: string): number[] | null {
   const normalized = ip.toLowerCase();
-  if (normalized === "::" || normalized === "::1") return true;
-  if (normalized.startsWith("::ffff:")) {
-    const mappedV4 = normalized.slice("::ffff:".length);
-    if (net.isIPv4(mappedV4)) {
-      return isDisallowedIpv4(mappedV4);
+  const [leftRaw, rightRaw, ...extra] = normalized.split("::");
+  if (extra.length > 0 || leftRaw === undefined) return null;
+
+  const parseSide = (side: string, allowIpv4Tail: boolean): number[] | null => {
+    if (!side) return [];
+    const tokens = side.split(":");
+    const words: number[] = [];
+    for (let i = 0; i < tokens.length; i++) {
+      const token = tokens[i];
+      if (!token) return null;
+      if (token.includes(".")) {
+        if (!allowIpv4Tail || i !== tokens.length - 1 || !net.isIPv4(token)) {
+          return null;
+        }
+        const octets = token.split(".").map((n) => Number.parseInt(n, 10));
+        const o0 = octets[0];
+        const o1 = octets[1];
+        const o2 = octets[2];
+        const o3 = octets[3];
+        if (
+          octets.length !== 4 ||
+          o0 === undefined ||
+          o1 === undefined ||
+          o2 === undefined ||
+          o3 === undefined
+        ) {
+          return null;
+        }
+        words.push((o0 << 8) | o1, (o2 << 8) | o3);
+      } else {
+        if (!/^[0-9a-f]{1,4}$/i.test(token)) return null;
+        words.push(Number.parseInt(token, 16));
+      }
     }
+    return words;
+  };
+
+  if (rightRaw !== undefined) {
+    const leftWords = parseSide(leftRaw, false);
+    const rightWords = parseSide(rightRaw, true);
+    if (!leftWords || !rightWords) return null;
+    const missing = 8 - (leftWords.length + rightWords.length);
+    if (missing < 1) return null;
+    return [...leftWords, ...new Array<number>(missing).fill(0), ...rightWords];
   }
-  // ULA fc00::/7 (fc.. / fd..) and link-local fe80::/10 (fe8.. / fe9.. / fea.. / feb..)
-  if (/^(fc|fd|fe[89ab])/i.test(normalized)) return true;
+
+  const allWords = parseSide(leftRaw, true);
+  if (!allWords || allWords.length !== 8) return null;
+  return allWords;
+}
+
+function isDisallowedIpv6(ip: string): boolean {
+  const words = parseIpv6Words(ip);
+  if (!words) return true;
+
+  const w0 = words[0] ?? 0;
+  const w1 = words[1] ?? 0;
+  const w2 = words[2] ?? 0;
+  const w3 = words[3] ?? 0;
+  const w4 = words[4] ?? 0;
+  const w5 = words[5] ?? 0;
+  const w6 = words[6] ?? 0;
+  const w7 = words[7] ?? 0;
+
+  // :: and ::1
+  if (
+    w0 === 0 &&
+    w1 === 0 &&
+    w2 === 0 &&
+    w3 === 0 &&
+    w4 === 0 &&
+    w5 === 0 &&
+    w6 === 0 &&
+    (w7 === 0 || w7 === 1)
+  ) {
+    return true;
+  }
+
+  // ULA fc00::/7, link-local fe80::/10, multicast ff00::/8
+  if ((w0 & 0xfe00) === 0xfc00 || (w0 & 0xffc0) === 0xfe80 || (w0 & 0xff00) === 0xff00) {
+    return true;
+  }
+
+  // IPv4-mapped (::ffff:0:0/96) and IPv4-compatible (::/96)
+  if (w0 === 0 && w1 === 0 && w2 === 0 && w3 === 0 && w4 === 0 && (w5 === 0xffff || w5 === 0)) {
+    const mappedV4 = `${w6 >> 8}.${w6 & 0xff}.${w7 >> 8}.${w7 & 0xff}`;
+    return isDisallowedIpv4(mappedV4);
+  }
+
   return false;
 }
 

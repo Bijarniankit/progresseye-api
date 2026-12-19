@@ -1,4 +1,5 @@
 import { Injectable, Logger } from "@nestjs/common";
+import type { Prisma } from "@prisma/client";
 import { hmacHash } from "../../../common/utils/sanitization";
 import { AppConfigService } from "../../../config/config.service";
 import { PrismaService } from "../../../infra/prisma/prisma.service";
@@ -29,12 +30,13 @@ export class PlatformAuditService {
    * Appends an audit row to platform_audit_logs via raw SQL without RETURNING clause.
    * Required because progresseye_app only holds INSERT privilege (no SELECT).
    */
-  async recordEvent(entry: PlatformAuditEntry): Promise<void> {
+  async recordEvent(entry: PlatformAuditEntry, tx?: Prisma.TransactionClient): Promise<void> {
     const clientIpHmac = entry.clientIp ? hmacHash(entry.clientIp, this.hmacSecret) : null;
     const sanitizedPayload = this.sanitizePayload(entry.payload ?? {});
 
     try {
-      await this.prisma.$executeRaw`
+      const db = tx ?? this.prisma;
+      await db.$executeRaw`
         INSERT INTO "platform_audit_logs" (
           "id",
           "actor_user_id",
