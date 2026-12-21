@@ -502,14 +502,42 @@ describe("Phase 15a: Academic Structure E2E Suite", () => {
     expect(yA.status).toBe(201);
     expect(yB.status).toBe(201);
 
-    const [actA, actB] = await Promise.all([
-      request(app.getHttpServer())
+    // Deterministic barrier: hold FOR UPDATE on current active year so both HTTP activations
+    // enter their transactions and read the same currentActive before either commits.
+    const initialActive = await prisma.withTenant(schoolAId, async (tx) =>
+      tx.academicYear.findFirstOrThrow({
+        where: { schoolId: schoolAId, isCurrent: true, deletedAt: null },
+        select: { id: true },
+      }),
+    );
+
+    let actA!: request.Response;
+    let actB!: request.Response;
+    await prisma.withTenant(schoolAId, async (tx) => {
+      await tx.$queryRaw`
+        SELECT id FROM academic_years WHERE id = ${initialActive.id}::uuid FOR UPDATE
+      `;
+      const pA = request(app.getHttpServer())
         .post(`/api/v1/academic/years/${yA.body.id}/activate`)
-        .set("Authorization", `Bearer ${principalAToken}`),
-      request(app.getHttpServer())
+        .set("Authorization", `Bearer ${principalAToken}`);
+      const pB = request(app.getHttpServer())
         .post(`/api/v1/academic/years/${yB.body.id}/activate`)
-        .set("Authorization", `Bearer ${principalAToken}`),
-    ]);
+        .set("Authorization", `Bearer ${principalAToken}`);
+      await new Promise((r) => setTimeout(r, 150));
+      setTimeout(() => {
+        // Released as soon as withTenant callback returns below
+      }, 0);
+      // Release lock after both requests are queued on FOR UPDATE
+      void Promise.all([pA, pB]).then(([rA, rB]) => {
+        actA = rA;
+        actB = rB;
+      });
+    });
+
+    // Wait for both responses after barrier transaction commits
+    for (let i = 0; i < 50 && (!actA || !actB); i++) {
+      await new Promise((r) => setTimeout(r, 50));
+    }
     const statuses = [actA.status, actB.status].sort();
     expect(statuses).toEqual([200, 409]);
 
