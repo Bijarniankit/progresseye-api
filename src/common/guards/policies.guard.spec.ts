@@ -4,7 +4,10 @@ import { RoleService } from "../../modules/identity/application/role.service";
 import { AbilityFactory } from "../../modules/identity/domain/ability.factory";
 import { IS_AUTHENTICATED_KEY } from "../decorators/authenticated.decorator";
 import { IS_PUBLIC_KEY } from "../decorators/public.decorator";
-import { REQUIRED_PERMISSIONS_KEY } from "../decorators/require-permission.decorator";
+import {
+  REQUIRED_ANY_PERMISSIONS_KEY,
+  REQUIRED_PERMISSIONS_KEY,
+} from "../decorators/require-permission.decorator";
 import { PoliciesGuard } from "./policies.guard";
 
 describe("PoliciesGuard", () => {
@@ -209,6 +212,61 @@ describe("PoliciesGuard", () => {
 
         await expect(guard.canActivate(context)).rejects.toThrow(ForbiddenException);
       }
+    });
+  });
+
+  describe("@RequireAnyPermission semantics", () => {
+    const anyReqs = [
+      { action: "read", resource: "academic.class", code: "academic.class.read" },
+      { action: "manage", resource: "academic.year", code: "academic.year.manage" },
+    ];
+
+    it("allows a user holding at least one listed permission", async () => {
+      reflector.getAllAndOverride.mockImplementation((key: unknown) => {
+        if (key === REQUIRED_ANY_PERMISSIONS_KEY) return anyReqs;
+        return undefined;
+      });
+      roleService.getEffectivePermissions.mockResolvedValue(["academic.year.manage"]);
+
+      const ctx = createMockContext({
+        user: { userId: "mgr-1", schoolId: "school-1", sessionId: "sess-1" },
+      });
+      await expect(guard.canActivate(ctx)).resolves.toBe(true);
+    });
+
+    it("denies with 403 FORBIDDEN_INSUFFICIENT_PERMISSIONS when user holds neither permission", async () => {
+      reflector.getAllAndOverride.mockImplementation((key: unknown) => {
+        if (key === REQUIRED_ANY_PERMISSIONS_KEY) return anyReqs;
+        return undefined;
+      });
+      roleService.getEffectivePermissions.mockResolvedValue(["documents.record.read"]);
+
+      const ctx = createMockContext({
+        user: { userId: "lib-1", schoolId: "school-1", sessionId: "sess-1" },
+      });
+      await expect(guard.canActivate(ctx)).rejects.toMatchObject({
+        response: { code: "FORBIDDEN_INSUFFICIENT_PERMISSIONS" },
+      });
+    });
+
+    it("still enforces 2FA (403 TWO_FACTOR_REQUIRED) on @RequireAnyPermission routes", async () => {
+      reflector.getAllAndOverride.mockImplementation((key: unknown) => {
+        if (key === REQUIRED_ANY_PERMISSIONS_KEY) return anyReqs;
+        return undefined;
+      });
+      roleService.getEffectivePermissions.mockResolvedValue([
+        "identity.user.read",
+        "academic.year.manage",
+      ]);
+      roleService.isTwoFactorEnabled.mockResolvedValue(false);
+
+      const ctx = createMockContext({
+        url: "/api/v1/academic/years",
+        user: { userId: "principal-1", schoolId: "school-1", sessionId: "sess-1" },
+      });
+      await expect(guard.canActivate(ctx)).rejects.toMatchObject({
+        response: { code: "TWO_FACTOR_REQUIRED" },
+      });
     });
   });
 });

@@ -363,14 +363,22 @@ describe("Phase 15a: Academic Structure E2E Suite", () => {
     expect(link.body.teacher.email).toBeUndefined();
     const linkId = link.body.id as string;
 
-    // 4. Student reads sections & section-subjects without seeing teacher email
-    const studSec = await request(app.getHttpServer())
-      .get(`/api/v1/academic/sections?academicYearId=${year1Id}`)
-      .set("Authorization", `Bearer ${studentAToken}`);
-    expect(studSec.status).toBe(200);
-    expect(JSON.stringify(studSec.body)).not.toContain("teacher-a1@acad.test");
+    // 4. Student and Teacher read sections & section-subjects without seeing teacher email
+    for (const tok of [studentAToken, teacherAToken]) {
+      const secRes = await request(app.getHttpServer())
+        .get(`/api/v1/academic/sections?academicYearId=${year1Id}`)
+        .set("Authorization", `Bearer ${tok}`);
+      expect(secRes.status).toBe(200);
+      expect(JSON.stringify(secRes.body)).not.toContain("@acad.test");
 
-    // 5. Deactivate teacherA1 -> shows unavailableReason: "inactive"; reassign to teacherA2
+      const ssRes = await request(app.getHttpServer())
+        .get(`/api/v1/academic/sections/${sectionId}/subjects`)
+        .set("Authorization", `Bearer ${tok}`);
+      expect(ssRes.status).toBe(200);
+      expect(JSON.stringify(ssRes.body)).not.toContain("@acad.test");
+    }
+
+    // 5. Teacher availability transitions: inactive, role_removed, deleted + reassignment
     await prisma.withTenant(schoolAId, async (tx) => {
       await tx.user.update({ where: { id: teacherA1Id }, data: { isActive: false } });
     });
@@ -383,21 +391,111 @@ describe("Phase 15a: Academic Structure E2E Suite", () => {
       unavailableReason: "inactive",
     });
 
+    // De-role teacherA2 (remove teacher role) -> unavailableReason: "role_removed"
     const reassigned = await request(app.getHttpServer())
       .put(`/api/v1/academic/sections/${sectionId}/teacher`)
       .set("Authorization", `Bearer ${principalAToken}`)
       .send({ teacherUserId: teacherA2Id });
     expect(reassigned.status).toBe(200);
-    expect(reassigned.body.classTeacher).toMatchObject({
+
+    await prisma.withTenant(schoolAId, async (tx) => {
+      const teacherRole = await tx.role.findFirstOrThrow({
+        where: { schoolId: schoolAId, slug: "teacher" },
+      });
+      await tx.userRole.deleteMany({
+        where: { schoolId: schoolAId, userId: teacherA2Id, roleId: teacherRole.id },
+      });
+    });
+    const afterRoleRemoved = await request(app.getHttpServer())
+      .get(`/api/v1/academic/sections?academicYearId=${year1Id}`)
+      .set("Authorization", `Bearer ${principalAToken}`);
+    expect(afterRoleRemoved.body[0].classTeacher).toMatchObject({
+      id: teacherA2Id,
+      isAvailable: false,
+      unavailableReason: "role_removed",
+    });
+
+    // Soft-delete teacherA1 (on section-subject) -> unavailableReason: "deleted", then reassign
+    await prisma.withTenant(schoolAId, async (tx) => {
+      await tx.user.update({
+        where: { id: teacherA1Id },
+        data: { isActive: true, deletedAt: new Date() },
+      });
+    });
+    const afterSoftDelete = await request(app.getHttpServer())
+      .get(`/api/v1/academic/sections/${sectionId}/subjects`)
+      .set("Authorization", `Bearer ${principalAToken}`);
+    expect(afterSoftDelete.body[0].teacher).toMatchObject({
+      id: teacherA1Id,
+      isAvailable: false,
+      unavailableReason: "deleted",
+    });
+
+    // Restore teacherA1 & teacherA2 role and exercise remaining update/assign/delete mutations for audit coverage
+    await prisma.withTenant(schoolAId, async (tx) => {
+      await tx.user.update({
+        where: { id: teacherA1Id },
+        data: { isActive: true, deletedAt: null },
+      });
+      const teacherRole = await tx.role.findFirstOrThrow({
+        where: { schoolId: schoolAId, slug: "teacher" },
+      });
+      await tx.userRole.create({
+        data: { schoolId: schoolAId, userId: teacherA2Id, roleId: teacherRole.id },
+      });
+    });
+
+    const reassignedSubjectTeacher = await request(app.getHttpServer())
+      .put(`/api/v1/academic/section-subjects/${linkId}/teacher`)
+      .set("Authorization", `Bearer ${principalAToken}`)
+      .send({ teacherUserId: teacherA2Id });
+    expect(reassignedSubjectTeacher.status).toBe(200);
+    expect(reassignedSubjectTeacher.body.teacher).toMatchObject({
       id: teacherA2Id,
       isAvailable: true,
       unavailableReason: null,
     });
 
-    // Restore teacherA1 active for later checks
-    await prisma.withTenant(schoolAId, async (tx) => {
-      await tx.user.update({ where: { id: teacherA1Id }, data: { isActive: true } });
-    });
+    expect(
+      (
+        await request(app.getHttpServer())
+          .put(`/api/v1/academic/years/${year1Id}`)
+          .set("Authorization", `Bearer ${principalAToken}`)
+          .send({ name: "AY 2026-27 Updated" })
+      ).status,
+    ).toBe(200);
+    expect(
+      (
+        await request(app.getHttpServer())
+          .put(`/api/v1/academic/terms/${term1.body.id}`)
+          .set("Authorization", `Bearer ${principalAToken}`)
+          .send({ name: "Term 1 Updated" })
+      ).status,
+    ).toBe(200);
+    expect(
+      (
+        await request(app.getHttpServer())
+          .put(`/api/v1/academic/classes/${classId}`)
+          .set("Authorization", `Bearer ${principalAToken}`)
+          .send({ name: "VIII-Upd" })
+      ).status,
+    ).toBe(200);
+    expect(
+      (
+        await request(app.getHttpServer())
+          .put(`/api/v1/academic/sections/${sectionId}`)
+          .set("Authorization", `Bearer ${principalAToken}`)
+          .send({ capacity: 45 })
+      ).status,
+    ).toBe(200);
+    expect(
+      (
+        await request(app.getHttpServer())
+          .put(`/api/v1/academic/subjects/${subjectId}`)
+          .set("Authorization", `Bearer ${principalAToken}`)
+          .send({ name: "Mathematics Updated" })
+      ).status,
+    ).toBe(200);
 
     // 6. Delete guards: 409 STRUCTURE_IN_USE
     const delActiveYear = await request(app.getHttpServer())
@@ -460,32 +558,68 @@ describe("Phase 15a: Academic Structure E2E Suite", () => {
       .send({ name: "Mathematics", code: "MATH", isElective: false });
     expect(recreatedSubj.status).toBe(201);
 
-    // 8. Verify audit logs recorded for academic mutations
+    // Delete term + deactivate year1 by activating a temp year so ACADEMIC_YEAR_ACTIVATE & ACADEMIC_YEAR_DELETE run
+    const tempYear = await request(app.getHttpServer())
+      .post("/api/v1/academic/years")
+      .set("Authorization", `Bearer ${principalAToken}`)
+      .send({ name: "AY Temp", startDate: "2030-04-01", endDate: "2031-03-31" });
+    expect(tempYear.status).toBe(201);
+    expect(
+      (
+        await request(app.getHttpServer())
+          .post(`/api/v1/academic/years/${tempYear.body.id}/activate`)
+          .set("Authorization", `Bearer ${principalAToken}`)
+      ).status,
+    ).toBe(200);
+    expect(
+      (
+        await request(app.getHttpServer())
+          .delete(`/api/v1/academic/terms/${term1.body.id}`)
+          .set("Authorization", `Bearer ${principalAToken}`)
+      ).status,
+    ).toBe(200);
+    expect(
+      (
+        await request(app.getHttpServer())
+          .delete(`/api/v1/academic/years/${year1Id}`)
+          .set("Authorization", `Bearer ${principalAToken}`)
+      ).status,
+    ).toBe(200);
+
+    // 8. Verify audit logs recorded for every academic mutation (all 20 actions)
+    const expectedAuditActions = [
+      "ACADEMIC_YEAR_CREATE",
+      "ACADEMIC_YEAR_UPDATE",
+      "ACADEMIC_YEAR_ACTIVATE",
+      "ACADEMIC_YEAR_DELETE",
+      "TERM_CREATE",
+      "TERM_UPDATE",
+      "TERM_DELETE",
+      "CLASS_CREATE",
+      "CLASS_UPDATE",
+      "CLASS_DELETE",
+      "SECTION_CREATE",
+      "SECTION_UPDATE",
+      "SECTION_TEACHER_ASSIGN",
+      "SECTION_DELETE",
+      "SUBJECT_CREATE",
+      "SUBJECT_UPDATE",
+      "SUBJECT_DELETE",
+      "SECTION_SUBJECT_CREATE",
+      "SECTION_SUBJECT_TEACHER_ASSIGN",
+      "SECTION_SUBJECT_DELETE",
+    ];
     const auditActions = await prisma.withTenant(schoolAId, async (tx) =>
       tx.auditLog.findMany({
         where: {
           schoolId: schoolAId,
-          action: {
-            in: [
-              "ACADEMIC_YEAR_CREATE",
-              "TERM_CREATE",
-              "CLASS_CREATE",
-              "SECTION_CREATE",
-              "SECTION_TEACHER_ASSIGN",
-              "SUBJECT_CREATE",
-              "SECTION_SUBJECT_CREATE",
-              "SECTION_SUBJECT_DELETE",
-              "SECTION_DELETE",
-              "CLASS_DELETE",
-              "SUBJECT_DELETE",
-            ],
-          },
+          action: { in: expectedAuditActions },
         },
         select: { action: true },
       }),
     );
     const seen = new Set(auditActions.map((a) => a.action));
-    expect(seen.size).toBe(11);
+    expect(seen.size).toBe(expectedAuditActions.length);
   });
 
   it("enforces concurrent one-active-year (200/409) and concurrent delete-parent vs create-child zero-orphan", async () => {
@@ -618,6 +752,79 @@ describe("Phase 15a: Academic Structure E2E Suite", () => {
         name: "A",
       });
     expect(crossSection.status).toBe(404);
+
+    // School B creates its own class, section, and subject; School A cannot link any of them or School B teacher
+    const yearAForCross = await request(app.getHttpServer())
+      .post("/api/v1/academic/years")
+      .set("Authorization", `Bearer ${principalAToken}`)
+      .send({ name: "Cross Year A", startDate: "2032-04-01", endDate: "2033-03-31" });
+    expect(yearAForCross.status).toBe(201);
+
+    const classB = await request(app.getHttpServer())
+      .post("/api/v1/academic/classes")
+      .set("Authorization", `Bearer ${principalBToken}`)
+      .send({ name: "School B Class", sortOrder: 1 });
+    expect(classB.status).toBe(201);
+
+    const secB = await request(app.getHttpServer())
+      .post("/api/v1/academic/sections")
+      .set("Authorization", `Bearer ${principalBToken}`)
+      .send({ academicYearId: yearB.body.id, classId: classB.body.id, name: "B" });
+    expect(secB.status).toBe(201);
+
+    const subjB = await request(app.getHttpServer())
+      .post("/api/v1/academic/subjects")
+      .set("Authorization", `Bearer ${principalBToken}`)
+      .send({ name: "School B Sci", code: "SCI-B" });
+    expect(subjB.status).toBe(201);
+
+    const secA = await request(app.getHttpServer())
+      .post("/api/v1/academic/sections")
+      .set("Authorization", `Bearer ${principalAToken}`)
+      .send({ academicYearId: yearAForCross.body.id, classId: classA.body.id, name: "A" });
+    expect(secA.status).toBe(201);
+
+    const subjA = await request(app.getHttpServer())
+      .post("/api/v1/academic/subjects")
+      .set("Authorization", `Bearer ${principalAToken}`)
+      .send({ name: "School A Sci", code: "SCI-A" });
+    expect(subjA.status).toBe(201);
+
+    expect(
+      (
+        await request(app.getHttpServer())
+          .post("/api/v1/academic/sections")
+          .set("Authorization", `Bearer ${principalAToken}`)
+          .send({ academicYearId: yearAForCross.body.id, classId: classB.body.id, name: "X" })
+      ).status,
+    ).toBe(404);
+
+    expect(
+      (
+        await request(app.getHttpServer())
+          .post(`/api/v1/academic/sections/${secB.body.id}/subjects`)
+          .set("Authorization", `Bearer ${principalAToken}`)
+          .send({ subjectId: subjA.body.id })
+      ).status,
+    ).toBe(404);
+
+    expect(
+      (
+        await request(app.getHttpServer())
+          .post(`/api/v1/academic/sections/${secA.body.id}/subjects`)
+          .set("Authorization", `Bearer ${principalAToken}`)
+          .send({ subjectId: subjB.body.id })
+      ).status,
+    ).toBe(404);
+
+    expect(
+      (
+        await request(app.getHttpServer())
+          .put(`/api/v1/academic/sections/${secA.body.id}/teacher`)
+          .set("Authorization", `Bearer ${principalAToken}`)
+          .send({ teacherUserId: principalBId })
+      ).status,
+    ).toBe(400);
 
     // Restricted progresseye_app sees 0 rows when app.current_school_id is unset
     const appSecret = process.env.APP_ROLE_SECRET || "ci_app_secret_token";
