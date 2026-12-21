@@ -57,6 +57,11 @@ model School {
   recoveryCodes       UserRecoveryCode[]
   schoolInvites       SchoolInvite[]
   schoolFeatures      SchoolFeature[]
+  terms               Term[]
+  classes             SchoolClass[]
+  sections            Section[]
+  subjects            Subject[]
+  sectionSubjects     SectionSubject[]
 
   @@map("schools")
 }
@@ -77,7 +82,10 @@ model AcademicYear {
 
   school   School    @relation(fields: [schoolId], references: [id], onDelete: Cascade)
   counters Counter[]
+  terms    Term[]
+  sections Section[]
 
+  @@unique([schoolId, id])
   @@index([schoolId])
   @@map("academic_years")
 }
@@ -112,7 +120,10 @@ model User {
   emailVerificationTokens EmailVerificationToken[]
   twoFactorSecret         UserTwoFactorSecret?
   recoveryCodes           UserRecoveryCode[]
+  classTeacherSections    Section[]             @relation("SectionClassTeacher")
+  taughtSectionSubjects   SectionSubject[]      @relation("SectionSubjectTeacher")
 
+  @@unique([schoolId, id])
   @@index([schoolId])
   @@map("users")
 }
@@ -485,6 +496,122 @@ model SchoolFeature {
   @@unique([schoolId, featureKey])
   @@index([schoolId])
   @@map("school_features")
+}
+
+// ---------------------------------------------------------
+// 18. Academic Terms (Phase 15a, Tenant Scoped)
+// ---------------------------------------------------------
+model Term {
+  id             String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  schoolId       String    @map("school_id") @db.Uuid
+  academicYearId String    @map("academic_year_id") @db.Uuid
+  name           String
+  startDate      DateTime  @map("start_date") @db.Date
+  endDate        DateTime  @map("end_date") @db.Date
+  sortOrder      Int       @default(0) @map("sort_order")
+  createdAt      DateTime  @default(now()) @map("created_at")
+  updatedAt      DateTime  @updatedAt @map("updated_at")
+  deletedAt      DateTime? @map("deleted_at")
+
+  school       School       @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  academicYear AcademicYear @relation(fields: [schoolId, academicYearId], references: [schoolId, id], onDelete: Restrict)
+
+  @@index([schoolId])
+  @@index([schoolId, academicYearId])
+  @@map("terms")
+}
+
+// ---------------------------------------------------------
+// 19. Classes / Grade Levels (Phase 15a, Tenant Scoped)
+// ---------------------------------------------------------
+model SchoolClass {
+  id        String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  schoolId  String    @map("school_id") @db.Uuid
+  name      String
+  code      String?
+  sortOrder Int       @default(0) @map("sort_order")
+  createdAt DateTime  @default(now()) @map("created_at")
+  updatedAt DateTime  @updatedAt @map("updated_at")
+  deletedAt DateTime? @map("deleted_at")
+
+  school   School    @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  sections Section[]
+
+  @@unique([schoolId, id])
+  @@index([schoolId])
+  @@map("classes")
+}
+
+// ---------------------------------------------------------
+// 20. Sections (Phase 15a, Tenant Scoped)
+// ---------------------------------------------------------
+model Section {
+  id                  String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  schoolId            String    @map("school_id") @db.Uuid
+  academicYearId      String    @map("academic_year_id") @db.Uuid
+  classId             String    @map("class_id") @db.Uuid
+  name                String
+  capacity            Int?
+  classTeacherUserId  String?   @map("class_teacher_user_id") @db.Uuid
+  createdAt           DateTime  @default(now()) @map("created_at")
+  updatedAt           DateTime  @updatedAt @map("updated_at")
+  deletedAt           DateTime? @map("deleted_at")
+
+  school          School           @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  academicYear    AcademicYear     @relation(fields: [schoolId, academicYearId], references: [schoolId, id], onDelete: Restrict)
+  schoolClass     SchoolClass      @relation(fields: [schoolId, classId], references: [schoolId, id], onDelete: Restrict)
+  classTeacher    User?            @relation("SectionClassTeacher", fields: [schoolId, classTeacherUserId], references: [schoolId, id], onDelete: Restrict)
+  sectionSubjects SectionSubject[]
+
+  @@unique([schoolId, id])
+  @@index([schoolId])
+  @@index([schoolId, academicYearId, classId])
+  @@map("sections")
+}
+
+// ---------------------------------------------------------
+// 21. Subjects (Phase 15a, Tenant Scoped)
+// ---------------------------------------------------------
+model Subject {
+  id         String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  schoolId   String    @map("school_id") @db.Uuid
+  name       String
+  code       String
+  isElective Boolean   @default(false) @map("is_elective")
+  createdAt  DateTime  @default(now()) @map("created_at")
+  updatedAt  DateTime  @updatedAt @map("updated_at")
+  deletedAt  DateTime? @map("deleted_at")
+
+  school          School           @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  sectionSubjects SectionSubject[]
+
+  @@unique([schoolId, id])
+  @@index([schoolId])
+  @@map("subjects")
+}
+
+// ---------------------------------------------------------
+// 22. Section-Subject Links & Teacher Assignments (Phase 15a)
+// ---------------------------------------------------------
+model SectionSubject {
+  id            String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  schoolId      String    @map("school_id") @db.Uuid
+  sectionId     String    @map("section_id") @db.Uuid
+  subjectId     String    @map("subject_id") @db.Uuid
+  teacherUserId String?   @map("teacher_user_id") @db.Uuid
+  createdAt     DateTime  @default(now()) @map("created_at")
+  updatedAt     DateTime  @updatedAt @map("updated_at")
+  deletedAt     DateTime? @map("deleted_at")
+
+  school  School  @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  section Section @relation(fields: [schoolId, sectionId], references: [schoolId, id], onDelete: Restrict)
+  subject Subject @relation(fields: [schoolId, subjectId], references: [schoolId, id], onDelete: Restrict)
+  teacher User?   @relation("SectionSubjectTeacher", fields: [schoolId, teacherUserId], references: [schoolId, id], onDelete: Restrict)
+
+  @@index([schoolId])
+  @@index([schoolId, sectionId])
+  @@index([schoolId, subjectId])
+  @@map("section_subjects")
 }
 
 

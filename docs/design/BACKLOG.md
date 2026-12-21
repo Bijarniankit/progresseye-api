@@ -256,6 +256,11 @@ Deferred maintenance chores and dependency upgrades scheduled for execution at t
 - **Checklist Item**:
   - If compliance later mandates read auditing on school feature inspection, emit one request-level `PLATFORM_SCHOOL_LIST_READ` summary event (with page/count metadata) rather than N per-school `platform_audit_logs` rows.
 
+### 46. Copy Sections and Subject Links into a New Academic Year
+- **Context**: In Phase 15a, schools create academic years, sections, and section-subject links manually (or year by year). When rolling over to a new academic year, principals will want to clone existing sections and subject assignments into the target year.
+- **Checklist Item**:
+  - Add an endpoint and UI action (e.g., `POST /api/v1/academic/years/:targetYearId/copy-structure`) that copies sections (`classId`, `name`, `capacity`, optional `classTeacherUserId`) and `section_subjects` from a source academic year into the target year inside a single `withTenant` transaction, skipping or rejecting conflicts cleanly and auditing the bulk copy.
+
 
 
 
