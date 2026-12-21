@@ -14,6 +14,7 @@ import { IS_AUTHENTICATED_KEY } from "../decorators/authenticated.decorator";
 import { IS_PUBLIC_KEY } from "../decorators/public.decorator";
 import {
   type PermissionRequirement,
+  REQUIRED_ANY_PERMISSIONS_KEY,
   REQUIRED_PERMISSIONS_KEY,
 } from "../decorators/require-permission.decorator";
 
@@ -69,8 +70,17 @@ export class PoliciesGuard implements CanActivate {
       [context.getHandler(), context.getClass()],
     );
 
+    const anyRequirements = this.reflector.getAllAndOverride<PermissionRequirement[]>(
+      REQUIRED_ANY_PERMISSIONS_KEY,
+      [context.getHandler(), context.getClass()],
+    );
+
     // If neither authenticated nor has required permissions on a non-public route
-    if (!isAuthenticated && (!requirements || requirements.length === 0)) {
+    if (
+      !isAuthenticated &&
+      (!requirements || requirements.length === 0) &&
+      (!anyRequirements || anyRequirements.length === 0)
+    ) {
       return true;
     }
 
@@ -111,7 +121,10 @@ export class PoliciesGuard implements CanActivate {
     }
 
     // If no permission requirements declared on a non-public route
-    if (!requirements || requirements.length === 0) {
+    if (
+      (!requirements || requirements.length === 0) &&
+      (!anyRequirements || anyRequirements.length === 0)
+    ) {
       return true;
     }
 
@@ -127,8 +140,8 @@ export class PoliciesGuard implements CanActivate {
       permissions,
     });
 
-    // 7. Evaluate all declared requirements
-    for (const req of requirements) {
+    // 7. Evaluate all declared requirements (AND)
+    for (const req of requirements ?? []) {
       const hasDirectCode = ability.can(req.code, "all");
       const hasActionResource = ability.can(req.action, req.resource);
 
@@ -137,6 +150,20 @@ export class PoliciesGuard implements CanActivate {
           statusCode: 403,
           code: "FORBIDDEN_INSUFFICIENT_PERMISSIONS",
           message: `Access denied: missing required permission '${req.code}'`,
+        });
+      }
+    }
+
+    // 8. Evaluate any-of declared requirements (OR)
+    if (anyRequirements && anyRequirements.length > 0) {
+      const satisfied = anyRequirements.some(
+        (req) => ability.can(req.code, "all") || ability.can(req.action, req.resource),
+      );
+      if (!satisfied) {
+        throw new ForbiddenException({
+          statusCode: 403,
+          code: "FORBIDDEN_INSUFFICIENT_PERMISSIONS",
+          message: `Access denied: missing one of required permissions '${anyRequirements.map((r) => r.code).join(", ")}'`,
         });
       }
     }

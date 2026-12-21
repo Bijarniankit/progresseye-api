@@ -5,6 +5,11 @@ export const AUDITED_ENTITIES = [
   "SCHOOL_INVITE",
   "SCHOOL_FEATURE",
   "ACADEMIC_YEAR",
+  "TERM",
+  "SCHOOL_CLASS",
+  "SECTION",
+  "SUBJECT",
+  "SECTION_SUBJECT",
   "GENERIC",
 ] as const;
 
@@ -37,6 +42,11 @@ export const AUDIT_FIELD_ALLOWLIST: Record<AuditedEntity, readonly string[]> = {
   ],
   SCHOOL_FEATURE: ["featureKey", "isEnabled", "fields"],
   ACADEMIC_YEAR: ["name", "startDate", "endDate", "isCurrent", "fields"],
+  TERM: ["academicYearId", "name", "startDate", "endDate", "sortOrder", "fields"],
+  SCHOOL_CLASS: ["name", "code", "sortOrder", "fields"],
+  SECTION: ["academicYearId", "classId", "name", "capacity", "classTeacherUserId", "fields"],
+  SUBJECT: ["name", "code", "isElective", "fields"],
+  SECTION_SUBJECT: ["sectionId", "subjectId", "teacherUserId", "fields"],
   GENERIC: ["id", "action", "status", "fields"],
 };
 

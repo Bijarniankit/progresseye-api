@@ -10,7 +10,10 @@ import {
 } from "../decorators/authenticated.decorator";
 import { IS_PUBLIC_KEY, PUBLIC_JUSTIFICATION_KEY } from "../decorators/public.decorator";
 import { REQUIRED_FEATURE_KEY, RequireFeature } from "../decorators/require-feature.decorator";
-import { REQUIRED_PERMISSIONS_KEY } from "../decorators/require-permission.decorator";
+import {
+  REQUIRED_ANY_PERMISSIONS_KEY,
+  REQUIRED_PERMISSIONS_KEY,
+} from "../decorators/require-permission.decorator";
 import { FeatureFlagsGuard } from "./feature-flags.guard";
 import { PoliciesGuard } from "./policies.guard";
 
@@ -115,6 +118,7 @@ describe("Route Permission Coverage (Phase 13)", () => {
         totalRoutesChecked++;
 
         const hasRequiredPermission = reflector.get(REQUIRED_PERMISSIONS_KEY, handler);
+        const hasAnyPermission = reflector.get(REQUIRED_ANY_PERMISSIONS_KEY, handler);
         const isPublic = reflector.get(IS_PUBLIC_KEY, handler);
         const publicJustification = reflector.get(PUBLIC_JUSTIFICATION_KEY, handler);
         const isAuthenticated = reflector.get(IS_AUTHENTICATED_KEY, handler);
@@ -122,6 +126,7 @@ describe("Route Permission Coverage (Phase 13)", () => {
 
         const isCompliant =
           (hasRequiredPermission && hasRequiredPermission.length > 0) ||
+          (hasAnyPermission && hasAnyPermission.length > 0) ||
           (isAuthenticated === true &&
             typeof authJustification === "string" &&
             authJustification.trim().length > 0) ||
@@ -174,6 +179,7 @@ describe("Route Permission Coverage (Phase 13)", () => {
           .replace(/\/$/, "");
 
         const reqPerm = reflector.get(REQUIRED_PERMISSIONS_KEY, handler);
+        const reqAnyPerm = reflector.get(REQUIRED_ANY_PERMISSIONS_KEY, handler);
         const isPub = reflector.get(IS_PUBLIC_KEY, handler);
         const pubJust = reflector.get(PUBLIC_JUSTIFICATION_KEY, handler);
         const isAuth = reflector.get(IS_AUTHENTICATED_KEY, handler);
@@ -187,6 +193,13 @@ describe("Route Permission Coverage (Phase 13)", () => {
                 .join(",")
             : String(reqPerm);
           type = `RBAC: ${permCodes}`;
+        } else if (reqAnyPerm) {
+          const permCodes = Array.isArray(reqAnyPerm)
+            ? reqAnyPerm
+                .map((p) => (typeof p === "object" && p && "code" in p ? p.code : String(p)))
+                .join("|")
+            : String(reqAnyPerm);
+          type = `RBAC_ANY: ${permCodes}`;
         } else if (isAuth) {
           type = `AUTH: ${authJust}`;
         } else if (isPub) {
@@ -200,7 +213,7 @@ describe("Route Permission Coverage (Phase 13)", () => {
     }
 
     discovered.sort();
-    expect(discovered).toHaveLength(53);
+    expect(discovered).toHaveLength(80);
     expect(discovered).toMatchSnapshot();
   });
 

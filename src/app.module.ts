@@ -11,6 +11,7 @@ import { AppConfigService } from "./config/config.service";
 import { PrismaModule } from "./infra/prisma/prisma.module";
 import { RedisModule } from "./infra/redis/redis.module";
 import { ThrottlerStorageRedisService } from "./infra/redis/throttler-storage-redis.service";
+import { AcademicModule } from "./modules/academic/academic.module";
 import { IdentityModule } from "./modules/identity/identity.module";
 import { DiagnosticModule } from "./modules/platform/diagnostic/diagnostic.module";
 import { HealthModule } from "./modules/platform/health/health.module";
@@ -96,6 +97,7 @@ import { PublicModule } from "./modules/public/public.module";
     DiagnosticModule,
     PublicModule,
     IdentityModule,
+    AcademicModule,
     PlatformModule,
   ],
   controllers: [],
