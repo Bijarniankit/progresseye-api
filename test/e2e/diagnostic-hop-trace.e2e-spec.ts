@@ -11,11 +11,17 @@ describe("Diagnostic Hop Trace E2E", () => {
   const prevAppEnv = process.env.APP_ENV;
   const prevDiagnostics = process.env.DIAGNOSTICS_ENABLED;
   const prevPublicUrl = process.env.APP_PUBLIC_URL;
+  const prevS3Endpoint = process.env.S3_ENDPOINT;
+  const prevS3AccessKey = process.env.S3_ACCESS_KEY_ID;
+  const prevS3SecretKey = process.env.S3_SECRET_ACCESS_KEY;
 
   beforeAll(async () => {
     process.env.DIAGNOSTICS_ENABLED = "true";
     process.env.APP_ENV = "staging";
     process.env.APP_PUBLIC_URL = "https://staging.progresseye.com";
+    process.env.S3_ENDPOINT = "https://s3.staging.progresseye.com";
+    process.env.S3_ACCESS_KEY_ID = "staging-s3-access-key";
+    process.env.S3_SECRET_ACCESS_KEY = "staging-s3-secret-key";
 
     const moduleFixture: TestingModule = await Test.createTestingModule({
       imports: [AppModule],
@@ -37,6 +43,21 @@ describe("Diagnostic Hop Trace E2E", () => {
     process.env.APP_ENV = prevAppEnv;
     process.env.DIAGNOSTICS_ENABLED = prevDiagnostics;
     process.env.APP_PUBLIC_URL = prevPublicUrl;
+    if (prevS3Endpoint === undefined) {
+      delete process.env.S3_ENDPOINT;
+    } else {
+      process.env.S3_ENDPOINT = prevS3Endpoint;
+    }
+    if (prevS3AccessKey === undefined) {
+      delete process.env.S3_ACCESS_KEY_ID;
+    } else {
+      process.env.S3_ACCESS_KEY_ID = prevS3AccessKey;
+    }
+    if (prevS3SecretKey === undefined) {
+      delete process.env.S3_SECRET_ACCESS_KEY;
+    } else {
+      process.env.S3_SECRET_ACCESS_KEY = prevS3SecretKey;
+    }
   });
 
   it("returns clientReportedHops, hash prefixes, and NEVER leaks raw client IP", async () => {
