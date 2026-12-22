@@ -117,11 +117,16 @@ jobs:
           docker run -d --name minio-ci -p 9000:9000 \
             -e MINIO_ROOT_USER=minioadmin \
             -e MINIO_ROOT_PASSWORD=minioadmin \
-            minio/minio:RELEASE.2025-02-18T16-25-55Z server /data
-          for i in $(seq 1 20); do
-            if curl -sf http://localhost:9000/minio/health/live; then break; fi
+            bitnamilegacy/minio:2025.7.23-debian-12-r5
+          for i in $(seq 1 30); do
+            if curl -sf http://localhost:9000/minio/health/live; then
+              echo "MinIO is healthy"
+              exit 0
+            fi
             sleep 1
           done
+          docker logs minio-ci || true
+          exit 1
 
       - name: End-to-End Tests (Postgres, Redis & Mailpit Containers)
         env:
