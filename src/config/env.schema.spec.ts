@@ -344,7 +344,9 @@ describe("Environment Configuration Validation", () => {
           TURNSTILE_ENABLED: "true",
           TURNSTILE_SECRET_KEY: "0x4AAAAAAAxRealCloudflareSecretKeyExample",
         }),
-      ).toThrow(/S3_ENDPOINT must point to a real object storage endpoint in production or staging/);
+      ).toThrow(
+        /S3_ENDPOINT must point to a real object storage endpoint in production or staging/,
+      );
     });
   });
 });
