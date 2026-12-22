@@ -13,6 +13,7 @@ import { RedisModule } from "./infra/redis/redis.module";
 import { ThrottlerStorageRedisService } from "./infra/redis/throttler-storage-redis.service";
 import { AcademicModule } from "./modules/academic/academic.module";
 import { IdentityModule } from "./modules/identity/identity.module";
+import { PeopleModule } from "./modules/people/people.module";
 import { DiagnosticModule } from "./modules/platform/diagnostic/diagnostic.module";
 import { HealthModule } from "./modules/platform/health/health.module";
 import { PlatformModule } from "./modules/platform/platform.module";
@@ -72,6 +73,16 @@ import { PublicModule } from "./modules/public/public.module";
             "body.turnstileToken",
             "body.website_url",
             "body.topic",
+            "body.firstName",
+            "body.lastName",
+            "body.dateOfBirth",
+            "body.phone",
+            "body.address",
+            "body.submittedDateOfBirth",
+            "body.admissionNumber",
+            "res.body.signedUrl",
+            "req.query.q",
+            "req.query.search",
           ],
         },
       }),
@@ -98,6 +109,7 @@ import { PublicModule } from "./modules/public/public.module";
     PublicModule,
     IdentityModule,
     AcademicModule,
+    PeopleModule,
     PlatformModule,
   ],
   controllers: [],

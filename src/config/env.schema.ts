@@ -73,6 +73,14 @@ export const baseEnvSchema = z.object({
   // Email & Notifications (Mailpit locally: localhost:1025)
   SMTP_HOST: z.string().default("localhost"),
   SMTP_PORT: z.coerce.number().default(1025),
+
+  // Object Storage (S3 / MinIO locally)
+  S3_ENDPOINT: z.string().default("http://localhost:9000"),
+  S3_REGION: z.string().default("us-east-1"),
+  S3_BUCKET: z.string().default("progresseye-private"),
+  S3_ACCESS_KEY_ID: z.string().default("minioadmin"),
+  S3_SECRET_ACCESS_KEY: z.string().default("minioadmin"),
+  S3_FORCE_PATH_STYLE: z.enum(["true", "false"]).default("true"),
   SMTP_USER: z.string().optional(),
   SMTP_PASS: z.string().optional(),
   MAIL_FROM: z.string().default("TODO-REAL-DATA-MAIL_FROM"),
@@ -195,6 +203,37 @@ export const envSchema = baseEnvSchema.superRefine((data, ctx) => {
         path: ["APP_PUBLIC_URL"],
         message:
           "APP_PUBLIC_URL cannot be missing, empty, or point at localhost/127.0.0.1 in production or staging environments.",
+      });
+    }
+  }
+
+  if (data.APP_ENV === "production" || data.APP_ENV === "staging") {
+    if (
+      !data.S3_ENDPOINT ||
+      data.S3_ENDPOINT.includes("localhost") ||
+      data.S3_ENDPOINT.includes("127.0.0.1")
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["S3_ENDPOINT"],
+        message:
+          "S3_ENDPOINT must point to a real object storage endpoint in production or staging.",
+      });
+    }
+    if (!data.S3_ACCESS_KEY_ID || data.S3_ACCESS_KEY_ID === "minioadmin") {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["S3_ACCESS_KEY_ID"],
+        message:
+          "S3_ACCESS_KEY_ID cannot use the default minioadmin credential in production or staging.",
+      });
+    }
+    if (!data.S3_SECRET_ACCESS_KEY || data.S3_SECRET_ACCESS_KEY === "minioadmin") {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["S3_SECRET_ACCESS_KEY"],
+        message:
+          "S3_SECRET_ACCESS_KEY cannot use the default minioadmin credential in production or staging.",
       });
     }
   }

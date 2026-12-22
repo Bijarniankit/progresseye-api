@@ -112,6 +112,22 @@ jobs:
             setup().catch((e) => { console.error(e); process.exit(1); });
           "
 
+      - name: Start MinIO Container (S3 Storage for E2E)
+        run: |
+          docker run -d --name minio-ci -p 9000:9000 \
+            -e MINIO_ROOT_USER=minioadmin \
+            -e MINIO_ROOT_PASSWORD=minioadmin \
+            bitnamilegacy/minio:2025.7.23-debian-12-r5
+          for i in $(seq 1 30); do
+            if curl -sf http://localhost:9000/minio/health/live; then
+              echo "MinIO is healthy"
+              exit 0
+            fi
+            sleep 1
+          done
+          docker logs minio-ci || true
+          exit 1
+
       - name: End-to-End Tests (Postgres, Redis & Mailpit Containers)
         env:
           DATABASE_URL: postgresql://postgres@localhost:5432/test_db
@@ -129,10 +145,28 @@ jobs:
           AUTH_GRACE_ENC_KEY: ci_grace_enc_throwaway_key_min_32_chars_long
           AUTH_TOTP_ENC_KEY: ci_totp_enc_throwaway_key_min_32_chars_long
           APP_PUBLIC_URL: http://localhost:3000
+          S3_ENDPOINT: http://localhost:9000
+          S3_REGION: us-east-1
+          S3_BUCKET: progresseye-private
+          S3_ACCESS_KEY_ID: minioadmin
+          S3_SECRET_ACCESS_KEY: minioadmin
+          S3_FORCE_PATH_STYLE: "true"
         run: pnpm test:e2e
+
+      - name: Stop MinIO Container
+        if: always()
+        run: docker rm -f minio-ci || true
 
       - name: Run Build
         run: pnpm build
+
+      - name: Docker Worker Build & Sharp Smoke Test
+        run: |
+          docker build -f Dockerfile.worker -t progresseye-worker:ci .
+          docker run --rm progresseye-worker:ci sh -c '
+            test "$(id -u)" != "0" &&
+            node -e "const sharp = require(\"sharp\"); sharp({create:{width:64,height:64,channels:3,background:{r:1,g:2,b:3}}}).resize(32,32).webp().toBuffer().then(b=>{if(b.length<10)process.exit(1);console.log(\"worker-nonroot-sharp-ok\",b.length)})"
+          '
 
       - name: Verify OpenAPI Spec Drift
         env:

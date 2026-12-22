@@ -40,6 +40,9 @@ describe("Environment Configuration Validation", () => {
         DIAGNOSTICS_ENABLED: "true",
         APP_PUBLIC_URL: "https://staging.progresseye.com",
         AUTH_TOTP_ENC_KEY: "staging-totp-encryption-key-sample-32chars",
+        S3_ENDPOINT: "https://s3.staging.progresseye.com",
+        S3_ACCESS_KEY_ID: "staging-s3-access-key",
+        S3_SECRET_ACCESS_KEY: "staging-s3-secret-key",
       });
       expect(env.DIAGNOSTICS_ENABLED).toBe(true);
     });
@@ -68,6 +71,9 @@ describe("Environment Configuration Validation", () => {
       AUTH_GRACE_ENC_KEY: "prod-secure-random-32char-grace-encryption-key-sample",
       AUTH_TOTP_ENC_KEY: "prod-secure-random-32char-totp-encryption-key-sample",
       APP_PUBLIC_URL: "https://app.progresseye.com",
+      S3_ENDPOINT: "https://s3.progresseye.com",
+      S3_ACCESS_KEY_ID: "prod-s3-access-key",
+      S3_SECRET_ACCESS_KEY: "prod-s3-secret-key",
     };
 
     it("should reject startup in production if TURNSTILE_ENABLED is not 'true'", () => {
@@ -317,8 +323,30 @@ describe("Environment Configuration Validation", () => {
         AUTH_GRACE_ENC_KEY: "staging-secure-random-32char-grace-enc-key",
         AUTH_TOTP_ENC_KEY: "staging-totp-encryption-key-sample-32chars",
         APP_PUBLIC_URL: "https://staging.progresseye.com",
+        S3_ENDPOINT: "https://s3.staging.progresseye.com",
+        S3_ACCESS_KEY_ID: "staging-s3-access-key",
+        S3_SECRET_ACCESS_KEY: "staging-s3-secret-key",
       });
       expect(env.APP_PUBLIC_URL).toBe("https://staging.progresseye.com");
+    });
+
+    it("should reject default localhost/minioadmin S3 credentials in production and staging", () => {
+      expect(() =>
+        validateEnv({
+          APP_ENV: "production",
+          NODE_ENV: "production",
+          DATABASE_URL: "postgresql://postgres:postgres@localhost:5432/prod_db",
+          AUTH_JWT_SECRET: "prod-secure-random-32char-token-signing-key-sample",
+          AUTH_LOG_HMAC_SECRET: "prod-secure-hmac-salt-key-sample",
+          AUTH_GRACE_ENC_KEY: "prod-secure-random-32char-grace-encryption-key-sample",
+          AUTH_TOTP_ENC_KEY: "prod-secure-random-32char-totp-encryption-key-sample",
+          APP_PUBLIC_URL: "https://app.progresseye.com",
+          TURNSTILE_ENABLED: "true",
+          TURNSTILE_SECRET_KEY: "0x4AAAAAAAxRealCloudflareSecretKeyExample",
+        }),
+      ).toThrow(
+        /S3_ENDPOINT must point to a real object storage endpoint in production or staging/,
+      );
     });
   });
 });
