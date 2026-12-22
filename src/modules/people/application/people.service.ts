@@ -3,12 +3,15 @@ import {
   BadRequestException,
   ConflictException,
   ForbiddenException,
+  HttpException,
+  HttpStatus,
   Injectable,
   NotFoundException,
 } from "@nestjs/common";
 import { Prisma } from "@prisma/client";
 import { ErrorCode } from "../../../common/errors/error-codes.enum";
 import { PrismaService } from "../../../infra/prisma/prisma.service";
+import { RedisService } from "../../../infra/redis/redis.service";
 import {
   MAX_STUDENT_PHOTO_BYTES,
   PHOTO_READ_TTL_SECONDS,
@@ -100,6 +103,7 @@ export class PeopleService {
     private readonly storage: S3StorageService,
     private readonly photoQueue: PhotoQueueService,
     private readonly roleService: RoleService,
+    private readonly redis: RedisService,
   ) {}
 
   async resolveActorContext(schoolId: string, userId: string): Promise<PeopleActorContext> {
@@ -723,19 +727,24 @@ export class PeopleService {
     return this.prisma.withTenant(schoolId, async (tx) => {
       const row = await this.findScopedStudentOrThrow(tx, schoolId, actor, studentId);
       const base = this.mapStudent(row);
+      const isParentOnlyView =
+        !actor.permissions.includes("people.student.write") && actor.roles.includes("parent");
       return {
         ...base,
-        guardians: row.studentGuardians.map((sg) => ({
-          id: sg.id,
-          guardianId: sg.guardianId,
-          firstName: sg.guardian.firstName,
-          lastName: sg.guardian.lastName,
-          phone: sg.guardian.phone,
-          email: sg.guardian.email,
-          relationship: sg.relationship,
-          isPrimary: sg.isPrimary,
-          hasPortalAccess: sg.hasPortalAccess,
-        })),
+        guardians: row.studentGuardians.map((sg) => {
+          const hideContact = isParentOnlyView && sg.guardian.userId !== actor.userId;
+          return {
+            id: sg.id,
+            guardianId: sg.guardianId,
+            firstName: sg.guardian.firstName,
+            lastName: sg.guardian.lastName,
+            phone: hideContact ? null : sg.guardian.phone,
+            email: hideContact ? null : sg.guardian.email,
+            relationship: sg.relationship,
+            isPrimary: sg.isPrimary,
+            hasPortalAccess: sg.hasPortalAccess,
+          };
+        }),
         enrollments: row.enrollments.map((e) => this.mapEnrollment(e)),
       };
     });
@@ -1490,10 +1499,52 @@ export class PeopleService {
 
   async submitParentConnectionRequest(
     schoolId: string,
-    parentUserId: string,
+    actor: PeopleActorContext,
     dto: SubmitParentConnectionRequestDto,
   ): Promise<ParentConnectionSubmitResponseDto> {
-    await this.prisma.withTenant(schoolId, async (tx) => {
+    if (!actor.roles.includes("parent")) {
+      throw new ForbiddenException({
+        code: ErrorCode.FORBIDDEN_INSUFFICIENT_PERMISSIONS,
+        message: "Only parent accounts can submit connection requests.",
+      });
+    }
+
+    const redisClient = this.redis.getClient();
+    const rateKey = `people:parent_req:rate:${schoolId}:${actor.userId}`;
+    const failKey = `people:parent_req:fail:${schoolId}:${actor.userId}`;
+    const lockKey = `people:parent_req:lock:${schoolId}:${actor.userId}`;
+
+    if (redisClient) {
+      const lockTtl = await redisClient.ttl(lockKey);
+      if (lockTtl > 0) {
+        throw new HttpException(
+          {
+            code: ErrorCode.RATE_LIMIT_EXCEEDED,
+            message: "Too many failed connection attempts. Please try again later.",
+            retryAfter: lockTtl,
+          },
+          HttpStatus.TOO_MANY_REQUESTS,
+        );
+      }
+
+      const count = await redisClient.incr(rateKey);
+      if (count === 1) {
+        await redisClient.expire(rateKey, 900);
+      }
+      if (count > 5) {
+        const ttl = await redisClient.ttl(rateKey);
+        throw new HttpException(
+          {
+            code: ErrorCode.RATE_LIMIT_EXCEEDED,
+            message: "Too many connection requests. Please try again later.",
+            retryAfter: ttl > 0 ? ttl : 900,
+          },
+          HttpStatus.TOO_MANY_REQUESTS,
+        );
+      }
+    }
+
+    const matchedFound = await this.prisma.withTenant(schoolId, async (tx) => {
       const submittedDob = new Date(`${dto.dateOfBirth}T00:00:00.000Z`);
       const matched = await tx.student.findFirst({
         where: {
@@ -1505,10 +1556,10 @@ export class PeopleService {
         select: { id: true },
       });
 
-      await tx.parentConnectionRequest.create({
+      const createdReq = await tx.parentConnectionRequest.create({
         data: {
           schoolId,
-          parentUserId,
+          parentUserId: actor.userId,
           submittedAdmissionNumber: dto.admissionNumber.trim(),
           submittedDateOfBirth: submittedDob,
           relationship: dto.relationship,
@@ -1516,7 +1567,30 @@ export class PeopleService {
           status: "pending",
         },
       });
+
+      await tx.auditLog.create({
+        data: {
+          schoolId,
+          userId: actor.userId,
+          action: matched ? "PARENT_CONNECTION_SUBMIT" : "PARENT_CONNECTION_FAILED_ATTEMPT",
+          resource: "PARENT_CONNECTION_REQUEST",
+          resourceId: createdReq.id,
+          payload: { matched: Boolean(matched) },
+        },
+      });
+
+      return Boolean(matched);
     });
+
+    if (redisClient && !matchedFound) {
+      const failCount = await redisClient.incr(failKey);
+      if (failCount === 1) {
+        await redisClient.expire(failKey, 3600);
+      }
+      if (failCount >= 5) {
+        await redisClient.set(lockKey, "1", "EX", 3600);
+      }
+    }
 
     return { message: NON_ENUMERATING_CONNECTION_MESSAGE };
   }

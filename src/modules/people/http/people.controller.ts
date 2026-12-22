@@ -312,20 +312,17 @@ export class PeopleController {
 
   @Post("parent-requests")
   @HttpCode(HttpStatus.OK)
-  @Throttle({ default: { limit: 5, ttl: 900_000 } })
+  @Throttle({ default: { limit: 20, ttl: 900_000 } })
   @RequirePermission("people.student.read")
   @ApiOperation({ summary: "Submit non-enumerating parent-student connection request" })
   @ApiResponse({ status: 200, type: ParentConnectionSubmitResponseDto })
-  submitParentConnectionRequest(
+  async submitParentConnectionRequest(
     @Req() req: AuthenticatedRequest,
     @Body(new ZodValidationPipe(SubmitParentConnectionRequestSchema))
     dto: SubmitParentConnectionRequestDto,
   ): Promise<ParentConnectionSubmitResponseDto> {
-    return this.peopleService.submitParentConnectionRequest(
-      req.user.schoolId,
-      req.user.userId,
-      dto,
-    );
+    const actor = await this.peopleService.resolveActorContext(req.user.schoolId, req.user.userId);
+    return this.peopleService.submitParentConnectionRequest(req.user.schoolId, actor, dto);
   }
 
   @Get("parent-requests")

@@ -206,6 +206,37 @@ export const envSchema = baseEnvSchema.superRefine((data, ctx) => {
       });
     }
   }
+
+  if (data.APP_ENV === "production" || data.APP_ENV === "staging") {
+    if (
+      !data.S3_ENDPOINT ||
+      data.S3_ENDPOINT.includes("localhost") ||
+      data.S3_ENDPOINT.includes("127.0.0.1")
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["S3_ENDPOINT"],
+        message:
+          "S3_ENDPOINT must point to a real object storage endpoint in production or staging.",
+      });
+    }
+    if (!data.S3_ACCESS_KEY_ID || data.S3_ACCESS_KEY_ID === "minioadmin") {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["S3_ACCESS_KEY_ID"],
+        message:
+          "S3_ACCESS_KEY_ID cannot use the default minioadmin credential in production or staging.",
+      });
+    }
+    if (!data.S3_SECRET_ACCESS_KEY || data.S3_SECRET_ACCESS_KEY === "minioadmin") {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["S3_SECRET_ACCESS_KEY"],
+        message:
+          "S3_SECRET_ACCESS_KEY cannot use the default minioadmin credential in production or staging.",
+      });
+    }
+  }
 });
 
 export type Env = z.infer<typeof baseEnvSchema>;

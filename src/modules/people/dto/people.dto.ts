@@ -171,8 +171,8 @@ export class GuardianResponseDto {
   @ApiProperty()
   lastName!: string;
 
-  @ApiProperty()
-  phone!: string;
+  @ApiPropertyOptional({ type: String, nullable: true })
+  phone!: string | null;
 
   @ApiPropertyOptional({ type: String, nullable: true })
   email!: string | null;
@@ -214,8 +214,8 @@ export class StudentGuardianLinkResponseDto {
   @ApiProperty()
   lastName!: string;
 
-  @ApiProperty()
-  phone!: string;
+  @ApiPropertyOptional({ type: String, nullable: true })
+  phone!: string | null;
 
   @ApiPropertyOptional({ type: String, nullable: true })
   email!: string | null;

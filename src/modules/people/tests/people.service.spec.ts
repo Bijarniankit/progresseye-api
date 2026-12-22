@@ -36,7 +36,7 @@ describe("PeopleService & Photo Worker (Unit)", () => {
     const prisma = {
       withTenant: jest.fn((_s: string, fn: (t: typeof tx) => unknown) => fn(tx)),
     } as never;
-    const service = new PeopleService(prisma, {} as never, {} as never, {} as never);
+    const service = new PeopleService(prisma, {} as never, {} as never, {} as never, {} as never);
 
     const readOnly = await service.getStaff(
       schoolId,
@@ -102,7 +102,7 @@ describe("PeopleService & Photo Worker (Unit)", () => {
     const prisma = {
       withTenant: jest.fn((_s: string, fn: (t: typeof tx) => unknown) => fn(tx)),
     } as never;
-    const service = new PeopleService(prisma, {} as never, {} as never, {} as never);
+    const service = new PeopleService(prisma, {} as never, {} as never, {} as never, {} as never);
 
     const res = await service.transitionStudentStatus(schoolId, actorUserId, studentId, {
       status: "withdrawn",

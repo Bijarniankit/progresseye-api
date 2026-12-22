@@ -1,6 +1,8 @@
 import {
+  CreateBucketCommand,
   DeleteObjectCommand,
   GetObjectCommand,
+  HeadBucketCommand,
   PutObjectCommand,
   S3Client,
 } from "@aws-sdk/client-s3";
@@ -39,6 +41,16 @@ export class S3StorageService {
       forcePathStyle,
       credentials: { accessKeyId, secretAccessKey },
     });
+  }
+
+  async ensureBucketExists(): Promise<void> {
+    try {
+      await this.client.send(new HeadBucketCommand({ Bucket: this.bucket }));
+    } catch {
+      await this.client
+        .send(new CreateBucketCommand({ Bucket: this.bucket }))
+        .catch(() => undefined);
+    }
   }
 
   async createPresignedPhotoPost(params: {

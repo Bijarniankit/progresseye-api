@@ -1,7 +1,9 @@
 import fastifyCookie from "@fastify/cookie";
 import { FastifyAdapter, type NestFastifyApplication } from "@nestjs/platform-fastify";
 import { Test, type TestingModule } from "@nestjs/testing";
+import { PrismaClient } from "@prisma/client";
 import * as argon2 from "argon2";
+import sharp from "sharp";
 import request from "supertest";
 import { uuidv7 } from "uuidv7";
 import { AppModule } from "../../src/app.module";
@@ -9,7 +11,10 @@ import { PrismaService } from "../../src/infra/prisma/prisma.service";
 import { S3StorageService } from "../../src/infra/storage/s3-storage.service";
 import { RoleService } from "../../src/modules/identity/application/role.service";
 import { TokenService } from "../../src/modules/identity/domain/token.service";
-import { PhotoQueueService } from "../../src/modules/people/infra/photo-worker.processor";
+import {
+  executeProcessPhotoJob,
+  PhotoQueueService,
+} from "../../src/modules/people/infra/photo-worker.processor";
 
 jest.setTimeout(60000);
 
@@ -18,7 +23,9 @@ describe("Phase 15b: People (Staff, Students, Guardians, Enrollments, Photos) E2
   let prisma: PrismaService;
   let roleService: RoleService;
   let tokenService: TokenService;
+  let storage: S3StorageService;
   let dbAvailable = false;
+  let minioAvailable = false;
 
   const schoolId = uuidv7();
   const schoolBId = uuidv7();
@@ -45,6 +52,7 @@ describe("Phase 15b: People (Staff, Students, Guardians, Enrollments, Photos) E2
   let parent1Token: string;
   let parent2Token: string;
   let registrarNo2FaToken: string;
+  let principalBToken: string;
 
   let year2026Id: string;
   let year2027Id: string;
@@ -54,23 +62,10 @@ describe("Phase 15b: People (Staff, Students, Guardians, Enrollments, Photos) E2
   let sec2027AId: string;
 
   const enqueuedJobs: Array<{ schoolId: string; studentId: string; intentId: string }> = [];
+  const principalBId = uuidv7();
   const capturedLogs: string[] = [];
 
   beforeAll(async () => {
-    const mockStorage: Partial<S3StorageService> = {
-      createPresignedPhotoPost: jest.fn(async ({ objectKey, contentType, maxSizeBytes }) => ({
-        url: "http://minio.local/progresseye-private",
-        fields: { key: objectKey, "Content-Type": contentType },
-        maxSizeBytes: maxSizeBytes ?? 5 * 1024 * 1024,
-        expiresInSeconds: 300,
-      })),
-      getSignedPhotoReadUrl: jest.fn(
-        async (objectKey: string) =>
-          `http://minio.local/progresseye-private/${objectKey}?X-Amz-Signature=shortlivedsecret`,
-      ),
-      deleteObject: jest.fn(async () => undefined),
-    };
-
     const mockPhotoQueue: Partial<PhotoQueueService> = {
       enqueuePhotoProcessing: jest.fn(async (payload) => {
         enqueuedJobs.push(payload);
@@ -80,8 +75,6 @@ describe("Phase 15b: People (Staff, Students, Guardians, Enrollments, Photos) E2
     const moduleFixture: TestingModule = await Test.createTestingModule({
       imports: [AppModule],
     })
-      .overrideProvider(S3StorageService)
-      .useValue(mockStorage)
       .overrideProvider(PhotoQueueService)
       .useValue(mockPhotoQueue)
       .compile();
@@ -97,6 +90,16 @@ describe("Phase 15b: People (Staff, Students, Guardians, Enrollments, Photos) E2
     prisma = moduleFixture.get(PrismaService);
     roleService = moduleFixture.get(RoleService);
     tokenService = moduleFixture.get(TokenService);
+    storage = moduleFixture.get(S3StorageService);
+
+    try {
+      await storage.ensureBucketExists();
+      minioAvailable = true;
+    } catch {
+      if (process.env.CI) {
+        throw new Error("MinIO object storage is required in CI environment");
+      }
+    }
 
     try {
       await prisma.$queryRaw`SELECT 1`;
@@ -251,16 +254,39 @@ describe("Phase 15b: People (Staff, Students, Guardians, Enrollments, Photos) E2
       }
     });
 
-    const issue = async (userId: string) => {
+    await prisma.withTenant(schoolBId, async (tx) => {
+      const principalRole = await tx.role.findFirstOrThrow({
+        where: { schoolId: schoolBId, slug: "principal" },
+      });
+      await tx.user.create({
+        data: {
+          id: principalBId,
+          schoolId: schoolBId,
+          email: "principal-b@people.edu",
+          passwordHash,
+          firstName: "Bala",
+          lastName: "Principal",
+          emailVerifiedAt: new Date(),
+          isActive: true,
+          isTwoFactorEnabled: true,
+        },
+      });
+      await tx.userRole.create({
+        data: { schoolId: schoolBId, userId: principalBId, roleId: principalRole.id },
+      });
+    });
+
+    const issue = async (userId: string, targetSchoolId = schoolId) => {
       const { token } = await tokenService.createAccessToken({
         userId,
-        schoolId,
+        schoolId: targetSchoolId,
         sessionId: uuidv7(),
       });
       return token;
     };
 
     principalToken = await issue(principalId);
+    principalBToken = await issue(principalBId, schoolBId);
     accountantToken = await issue(accountantId);
     receptionistToken = await issue(receptionistId);
     examCoordToken = await issue(examCoordId);
@@ -560,6 +586,15 @@ describe("Phase 15b: People (Staff, Students, Guardians, Enrollments, Photos) E2
         .set("Authorization", `Bearer ${parent1Token}`);
       expect(parentSearch.status).toBe(403);
 
+      // Non-parent roles (teacher, student, accountant) cannot call POST /people/parent-requests
+      for (const nonParentTok of [teacher1Token, student1Token, accountantToken]) {
+        const nonParentRes = await request(app.getHttpServer())
+          .post("/api/v1/people/parent-requests")
+          .set("Authorization", `Bearer ${nonParentTok}`)
+          .send({ admissionNumber: s1Adm, dateOfBirth: "2013-07-21", relationship: "mother" });
+        expect(nonParentRes.status).toBe(403);
+      }
+
       // Parent connection requests: identical response for matching and non-matching, rate limited after 5
       const matchReq = await request(app.getHttpServer())
         .post("/api/v1/people/parent-requests")
@@ -572,6 +607,16 @@ describe("Phase 15b: People (Staff, Students, Guardians, Enrollments, Photos) E2
       expect(matchReq.status).toBe(200);
       expect(missReq.status).toBe(200);
       expect(matchReq.body).toEqual(missReq.body);
+
+      // Failed attempt is audited without PII
+      const failedAttemptLogs = await prisma.withTenant(schoolId, (tx) =>
+        tx.auditLog.findMany({
+          where: { schoolId, action: "PARENT_CONNECTION_FAILED_ATTEMPT" },
+        }),
+      );
+      expect(failedAttemptLogs.length).toBeGreaterThanOrEqual(1);
+      expect(JSON.stringify(failedAttemptLogs)).not.toContain("9999/9999");
+      expect(JSON.stringify(failedAttemptLogs)).not.toContain("2010-01-01");
 
       // Hit throttle limit (5 per 15 min)
       for (let i = 0; i < 3; i++) {
@@ -618,6 +663,38 @@ describe("Phase 15b: People (Staff, Students, Guardians, Enrollments, Photos) E2
       expect(parent2Students.status).toBe(200);
       expect(parent2Students.body.items).toEqual([]);
 
+      // Link a second guardian with contact info; parent1 must NOT see other guardian's phone/email/address
+      const otherGuardianRes = await request(app.getHttpServer())
+        .post("/api/v1/people/guardians")
+        .set("Authorization", `Bearer ${principalToken}`)
+        .send({
+          firstName: "CoParent",
+          lastName: "Verma",
+          phone: "+919000111222",
+          email: "coparent@example.com",
+          address: "42 Secret Lane",
+        });
+      expect(otherGuardianRes.status).toBe(201);
+      const otherGuardianId = otherGuardianRes.body.id as string;
+
+      const linkOtherRes = await request(app.getHttpServer())
+        .post(`/api/v1/people/students/${s1Id}/guardians`)
+        .set("Authorization", `Bearer ${principalToken}`)
+        .send({ guardianId: otherGuardianId, relationship: "father", isPrimary: false });
+      expect(linkOtherRes.status).toBe(201);
+
+      const parentViewChild = await request(app.getHttpServer())
+        .get(`/api/v1/people/students/${s1Id}`)
+        .set("Authorization", `Bearer ${parent1Token}`);
+      expect(parentViewChild.status).toBe(200);
+      const coParentEntry = parentViewChild.body.guardians.find(
+        (g: { guardianId: string }) => g.guardianId === otherGuardianId,
+      );
+      expect(coParentEntry).toBeDefined();
+      expect(coParentEntry.phone).toBeNull();
+      expect(coParentEntry.email).toBeNull();
+      expect(coParentEntry.address).toBeUndefined();
+
       // Section transfer keeps history and enforces unique roll number per section
       const dupRoll = await request(app.getHttpServer())
         .post(`/api/v1/people/students/${s1Id}/enrollments/transfer`)
@@ -639,7 +716,7 @@ describe("Phase 15b: People (Staff, Students, Guardians, Enrollments, Photos) E2
         s1Detail.body.enrollments.some((e: { status: string }) => e.status === "reassigned"),
       ).toBe(true);
 
-      // Photo presigned POST + confirm + scoped signed read URL
+      // Photo presigned POST + real MinIO checks (valid, >5 MB rejected, wrong Content-Type rejected, worker deletes invalid object)
       const uploadInit = await request(app.getHttpServer())
         .post(`/api/v1/people/students/${s1Id}/photo/upload-url`)
         .set("Authorization", `Bearer ${principalToken}`)
@@ -648,24 +725,99 @@ describe("Phase 15b: People (Staff, Students, Guardians, Enrollments, Photos) E2
       expect(uploadInit.body.maxSizeBytes).toBe(5 * 1024 * 1024);
       expect(uploadInit.body.fields.key).toContain(`${schoolId}/students/${s1Id}/`);
 
-      const confirm = await request(app.getHttpServer())
-        .post(`/api/v1/people/students/${s1Id}/photo/confirm`)
-        .set("Authorization", `Bearer ${principalToken}`)
-        .send({ intentId: uploadInit.body.intentId });
-      expect(confirm.status).toBe(200);
-      expect(enqueuedJobs.some((j) => j.intentId === uploadInit.body.intentId)).toBe(true);
+      if (minioAvailable) {
+        const postForm = async (buf: Buffer, contentTypeOverride?: string) => {
+          const form = new FormData();
+          for (const [k, v] of Object.entries(uploadInit.body.fields as Record<string, string>)) {
+            if (k === "Content-Type" && contentTypeOverride) {
+              form.append(k, contentTypeOverride);
+            } else {
+              form.append(k, v);
+            }
+          }
+          form.append("file", new Blob([new Uint8Array(buf)]), "photo.jpg");
+          return fetch(uploadInit.body.url as string, { method: "POST", body: form });
+        };
 
-      // Simulate worker completion directly in DB so signed read URL scoping is tested
-      await prisma.withTenant(schoolId, (tx) =>
-        tx.student.update({
-          where: { id: s1Id },
-          data: {
-            photoKey: `${schoolId}/students/${s1Id}/profile-ready.webp`,
-            photoThumbKey: `${schoolId}/students/${s1Id}/thumb-ready.webp`,
-            photoStatus: "ready",
-          },
-        }),
-      );
+        // 1) Wrong Content-Type rejected by MinIO presigned POST policy
+        const wrongTypeRes = await postForm(Buffer.from("<svg></svg>"), "image/svg+xml");
+        expect(wrongTypeRes.status).toBe(403);
+
+        // 2) Oversized (> 5 MB) rejected by MinIO presigned POST policy
+        const oversizedRes = await postForm(Buffer.alloc(5 * 1024 * 1024 + 64, 0xaa));
+        expect(oversizedRes.status).toBe(400);
+
+        // 3) Invalid image disguised as image/jpeg: uploaded -> confirmed -> worker deletes object from MinIO
+        const fakeJpegUpload = await postForm(
+          Buffer.from("<svg xmlns='http://www.w3.org/2000/svg'/>"),
+        );
+        expect([200, 204]).toContain(fakeJpegUpload.status);
+        const confirmInvalid = await request(app.getHttpServer())
+          .post(`/api/v1/people/students/${s1Id}/photo/confirm`)
+          .set("Authorization", `Bearer ${principalToken}`)
+          .send({ intentId: uploadInit.body.intentId });
+        expect(confirmInvalid.status).toBe(200);
+        const invalidJobResult = await executeProcessPhotoJob(prisma, storage, {
+          schoolId,
+          studentId: s1Id,
+          intentId: uploadInit.body.intentId,
+        });
+        expect(invalidJobResult.status).toBe("failed");
+        await expect(
+          storage.getObjectBuffer(uploadInit.body.fields.key as string),
+        ).rejects.toThrow();
+
+        // 4) Valid JPEG -> presigned POST -> confirm -> worker processes WebP -> signed read URL returns 200
+        const validInit = await request(app.getHttpServer())
+          .post(`/api/v1/people/students/${s1Id}/photo/upload-url`)
+          .set("Authorization", `Bearer ${principalToken}`)
+          .send({ contentType: "image/jpeg" });
+        expect(validInit.status).toBe(200);
+        const validForm = new FormData();
+        for (const [k, v] of Object.entries(validInit.body.fields as Record<string, string>)) {
+          validForm.append(k, v);
+        }
+        const realJpeg = await sharp({
+          create: { width: 120, height: 120, channels: 3, background: { r: 30, g: 90, b: 200 } },
+        })
+          .jpeg()
+          .toBuffer();
+        validForm.append("file", new Blob([new Uint8Array(realJpeg)]), "valid.jpg");
+        const validPostRes = await fetch(validInit.body.url as string, {
+          method: "POST",
+          body: validForm,
+        });
+        expect([200, 204]).toContain(validPostRes.status);
+
+        const confirmValid = await request(app.getHttpServer())
+          .post(`/api/v1/people/students/${s1Id}/photo/confirm`)
+          .set("Authorization", `Bearer ${principalToken}`)
+          .send({ intentId: validInit.body.intentId });
+        expect(confirmValid.status).toBe(200);
+        const validJobResult = await executeProcessPhotoJob(prisma, storage, {
+          schoolId,
+          studentId: s1Id,
+          intentId: validInit.body.intentId,
+        });
+        expect(validJobResult.status).toBe("completed");
+      } else {
+        const confirm = await request(app.getHttpServer())
+          .post(`/api/v1/people/students/${s1Id}/photo/confirm`)
+          .set("Authorization", `Bearer ${principalToken}`)
+          .send({ intentId: uploadInit.body.intentId });
+        expect(confirm.status).toBe(200);
+        expect(enqueuedJobs.some((j) => j.intentId === uploadInit.body.intentId)).toBe(true);
+        await prisma.withTenant(schoolId, (tx) =>
+          tx.student.update({
+            where: { id: s1Id },
+            data: {
+              photoKey: `${schoolId}/students/${s1Id}/profile-ready.webp`,
+              photoThumbKey: `${schoolId}/students/${s1Id}/thumb-ready.webp`,
+              photoStatus: "ready",
+            },
+          }),
+        );
+      }
 
       const unlinkedParentPhoto = await request(app.getHttpServer())
         .get(`/api/v1/people/students/${s1Id}/photo-url`)
@@ -677,6 +829,76 @@ describe("Phase 15b: People (Staff, Students, Guardians, Enrollments, Photos) E2
         .set("Authorization", `Bearer ${parent1Token}`);
       expect(linkedParentPhoto.status).toBe(200);
       expect(linkedParentPhoto.body.signedUrl).toContain("X-Amz-Signature=");
+      if (minioAvailable) {
+        const signedFetch = await fetch(linkedParentPhoto.body.signedUrl as string);
+        expect(signedFetch.status).toBe(200);
+      }
+
+      // Cross-school isolation: School B cannot link School A's student, guardian, section, or academic year
+      const crossEnrollStudent = await request(app.getHttpServer())
+        .post(`/api/v1/people/students/${s1Id}/enrollments`)
+        .set("Authorization", `Bearer ${principalBToken}`)
+        .send({ academicYearId: year2026Id, sectionId: sec8AId });
+      expect(crossEnrollStudent.status).toBe(404);
+
+      const crossLinkGuardian = await request(app.getHttpServer())
+        .post(`/api/v1/people/students/${s1Id}/guardians`)
+        .set("Authorization", `Bearer ${principalBToken}`)
+        .send({ guardianId: otherGuardianId, relationship: "father" });
+      expect(crossLinkGuardian.status).toBe(404);
+
+      const crossCreateStudent = await request(app.getHttpServer())
+        .post("/api/v1/people/students")
+        .set("Authorization", `Bearer ${principalBToken}`)
+        .send({
+          firstName: "CrossSchool",
+          lastName: "Student",
+          dateOfBirth: "2014-01-01",
+          gender: "male",
+          academicYearId: year2026Id,
+          sectionId: sec8AId,
+          guardian: {
+            firstName: "G",
+            lastName: "B",
+            phone: "+919888888888",
+            relationship: "mother",
+          },
+        });
+      expect(crossCreateStudent.status).toBe(400);
+
+      // RLS check: progresseye_app with app.current_school_id unset sees 0 rows across all 7 new tables
+      const appSecret = process.env.APP_ROLE_SECRET || "ci_app_secret_token";
+      const dbUrl = new URL(process.env.DATABASE_URL!);
+      dbUrl.username = "progresseye_app";
+      dbUrl.password = appSecret;
+      const appPrisma = new PrismaClient({ datasources: { db: { url: dbUrl.toString() } } });
+      try {
+        const counts = await appPrisma.$transaction(async (tx) => {
+          await tx.$executeRaw`SELECT set_config('app.current_school_id', '', true)`;
+          const [staff, students, guardians, sg, enrollments, parentReqs, photoIntents] =
+            await Promise.all([
+              tx.staffProfile.count(),
+              tx.student.count(),
+              tx.guardian.count(),
+              tx.studentGuardian.count(),
+              tx.enrollment.count(),
+              tx.parentConnectionRequest.count(),
+              tx.photoUploadIntent.count(),
+            ]);
+          return { staff, students, guardians, sg, enrollments, parentReqs, photoIntents };
+        });
+        expect(counts).toEqual({
+          staff: 0,
+          students: 0,
+          guardians: 0,
+          sg: 0,
+          enrollments: 0,
+          parentReqs: 0,
+          photoIntents: 0,
+        });
+      } finally {
+        await appPrisma.$disconnect();
+      }
 
       // 15a carryover: deleting section, class, or inactive year with enrollments returns 409 STRUCTURE_IN_USE
       const s2027Student = await request(app.getHttpServer())
