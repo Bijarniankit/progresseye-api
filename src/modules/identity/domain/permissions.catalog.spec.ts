@@ -30,7 +30,7 @@ describe("Permissions Catalog (Phase 13b-2)", () => {
 
   it("should verify every code in SENSITIVE_PERMISSIONS exists in PERMISSIONS_CATALOG and fail on unknown codes", () => {
     const allCatalogCodes = new Set(PERMISSIONS_CATALOG.map((p) => p.code));
-    expect(SENSITIVE_PERMISSIONS.length).toBe(18);
+    expect(SENSITIVE_PERMISSIONS.length).toBe(20);
     expect(requiresTwoFactor(["identity.user.read"])).toBe(true);
     for (const code of SENSITIVE_PERMISSIONS) {
       expect(allCatalogCodes.has(code)).toBe(true);

@@ -295,6 +295,10 @@ export const SENSITIVE_PERMISSIONS = [
   // Financial transactions and ledger operations (accountant & principal)
   "finance.invoice.create",
   "finance.report.read",
+
+  // People PII & guardian linking writes (principal or delegated registrar/HR)
+  "people.student.write",
+  "people.staff.write",
 ] as const;
 
 export type SensitivePermissionCode = (typeof SENSITIVE_PERMISSIONS)[number];

@@ -73,6 +73,14 @@ export const baseEnvSchema = z.object({
   // Email & Notifications (Mailpit locally: localhost:1025)
   SMTP_HOST: z.string().default("localhost"),
   SMTP_PORT: z.coerce.number().default(1025),
+
+  // Object Storage (S3 / MinIO locally)
+  S3_ENDPOINT: z.string().default("http://localhost:9000"),
+  S3_REGION: z.string().default("us-east-1"),
+  S3_BUCKET: z.string().default("progresseye-private"),
+  S3_ACCESS_KEY_ID: z.string().default("minioadmin"),
+  S3_SECRET_ACCESS_KEY: z.string().default("minioadmin"),
+  S3_FORCE_PATH_STYLE: z.enum(["true", "false"]).default("true"),
   SMTP_USER: z.string().optional(),
   SMTP_PASS: z.string().optional(),
   MAIL_FROM: z.string().default("TODO-REAL-DATA-MAIL_FROM"),

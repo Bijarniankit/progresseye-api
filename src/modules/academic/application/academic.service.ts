@@ -578,14 +578,16 @@ export class AcademicService {
         });
       }
 
-      const [termCount, sectionCount] = await Promise.all([
+      const [termCount, sectionCount, enrollmentCount] = await Promise.all([
         tx.term.count({ where: { schoolId, academicYearId: yearId, deletedAt: null } }),
         tx.section.count({ where: { schoolId, academicYearId: yearId, deletedAt: null } }),
+        tx.enrollment.count({ where: { schoolId, academicYearId: yearId, deletedAt: null } }),
       ]);
-      if (termCount > 0 || sectionCount > 0) {
+      if (termCount > 0 || sectionCount > 0 || enrollmentCount > 0) {
         throw new ConflictException({
           code: ErrorCode.STRUCTURE_IN_USE,
-          message: "Cannot delete academic year while active terms or sections exist.",
+          message:
+            "Cannot delete academic year while active terms, sections, or enrollments exist.",
         });
       }
 
@@ -952,13 +954,22 @@ export class AcademicService {
     this.assertUuid(classId, "Class");
     return this.prisma.withTenant(schoolId, async (tx) => {
       await this.lockClassForUpdate(tx, schoolId, classId);
-      const activeSectionCount = await tx.section.count({
-        where: { schoolId, classId, deletedAt: null },
-      });
-      if (activeSectionCount > 0) {
+      const [activeSectionCount, activeEnrollmentCount] = await Promise.all([
+        tx.section.count({
+          where: { schoolId, classId, deletedAt: null },
+        }),
+        tx.enrollment.count({
+          where: {
+            schoolId,
+            deletedAt: null,
+            section: { classId, deletedAt: null },
+          },
+        }),
+      ]);
+      if (activeSectionCount > 0 || activeEnrollmentCount > 0) {
         throw new ConflictException({
           code: ErrorCode.STRUCTURE_IN_USE,
-          message: "Cannot delete class while active sections exist.",
+          message: "Cannot delete class while active sections or enrollments exist.",
         });
       }
 
@@ -1213,13 +1224,18 @@ export class AcademicService {
     this.assertUuid(sectionId, "Section");
     return this.prisma.withTenant(schoolId, async (tx) => {
       await this.lockSectionForUpdate(tx, schoolId, sectionId);
-      const activeSubjectLinks = await tx.sectionSubject.count({
-        where: { schoolId, sectionId, deletedAt: null },
-      });
-      if (activeSubjectLinks > 0) {
+      const [activeSubjectLinks, activeEnrollments] = await Promise.all([
+        tx.sectionSubject.count({
+          where: { schoolId, sectionId, deletedAt: null },
+        }),
+        tx.enrollment.count({
+          where: { schoolId, sectionId, deletedAt: null },
+        }),
+      ]);
+      if (activeSubjectLinks > 0 || activeEnrollments > 0) {
         throw new ConflictException({
           code: ErrorCode.STRUCTURE_IN_USE,
-          message: "Cannot delete section while subject assignments exist.",
+          message: "Cannot delete section while subject assignments or enrollments exist.",
         });
       }
 

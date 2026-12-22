@@ -62,6 +62,13 @@ model School {
   sections            Section[]
   subjects            Subject[]
   sectionSubjects     SectionSubject[]
+  staffProfiles       StaffProfile[]
+  students            Student[]
+  guardians           Guardian[]
+  studentGuardians    StudentGuardian[]
+  enrollments         Enrollment[]
+  parentRequests      ParentConnectionRequest[]
+  photoUploadIntents  PhotoUploadIntent[]
 
   @@map("schools")
 }
@@ -82,8 +89,9 @@ model AcademicYear {
 
   school   School    @relation(fields: [schoolId], references: [id], onDelete: Cascade)
   counters Counter[]
-  terms    Term[]
-  sections Section[]
+  terms       Term[]
+  sections    Section[]
+  enrollments Enrollment[]
 
   @@unique([schoolId, id])
   @@index([schoolId])
@@ -120,8 +128,13 @@ model User {
   emailVerificationTokens EmailVerificationToken[]
   twoFactorSecret         UserTwoFactorSecret?
   recoveryCodes           UserRecoveryCode[]
-  classTeacherSections    Section[]             @relation("SectionClassTeacher")
-  taughtSectionSubjects   SectionSubject[]      @relation("SectionSubjectTeacher")
+  classTeacherSections    Section[]                 @relation("SectionClassTeacher")
+  taughtSectionSubjects   SectionSubject[]          @relation("SectionSubjectTeacher")
+  staffProfile            StaffProfile[]            @relation("StaffProfileUser")
+  studentProfile          Student[]                 @relation("StudentUser")
+  guardianProfile         Guardian[]                @relation("GuardianUser")
+  parentRequests          ParentConnectionRequest[] @relation("ParentConnectionRequester")
+  reviewedParentRequests  ParentConnectionRequest[] @relation("ParentConnectionReviewer")
 
   @@unique([schoolId, id])
   @@index([schoolId])
@@ -562,6 +575,7 @@ model Section {
   schoolClass     SchoolClass      @relation(fields: [schoolId, classId], references: [schoolId, id], onDelete: Restrict)
   classTeacher    User?            @relation("SectionClassTeacher", fields: [schoolId, classTeacherUserId], references: [schoolId, id], onDelete: Restrict)
   sectionSubjects SectionSubject[]
+  enrollments     Enrollment[]
 
   @@unique([schoolId, id])
   @@index([schoolId])
@@ -612,6 +626,195 @@ model SectionSubject {
   @@index([schoolId, sectionId])
   @@index([schoolId, subjectId])
   @@map("section_subjects")
+}
+
+// ---------------------------------------------------------
+// 23. Staff Profiles (Phase 15b, Tenant Scoped)
+// ---------------------------------------------------------
+model StaffProfile {
+  id             String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  schoolId       String    @map("school_id") @db.Uuid
+  userId         String?   @map("user_id") @db.Uuid
+  firstName      String    @map("first_name")
+  lastName       String    @map("last_name")
+  employeeCode   String?   @map("employee_code")
+  designation    String
+  department     String?
+  employmentType String?   @map("employment_type")
+  joiningDate    DateTime? @map("joining_date") @db.Date
+  qualifications Json?
+  notes          String?
+  isActive       Boolean   @default(true) @map("is_active")
+  createdAt      DateTime  @default(now()) @map("created_at")
+  updatedAt      DateTime  @updatedAt @map("updated_at")
+  deletedAt      DateTime? @map("deleted_at")
+
+  school School @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  user   User?  @relation("StaffProfileUser", fields: [schoolId, userId], references: [schoolId, id], onDelete: Restrict)
+
+  @@unique([schoolId, id])
+  @@index([schoolId])
+  @@map("staff_profiles")
+}
+
+// ---------------------------------------------------------
+// 24. Students (Phase 15b, Tenant Scoped)
+// ---------------------------------------------------------
+model Student {
+  id              String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  schoolId        String    @map("school_id") @db.Uuid
+  userId          String?   @map("user_id") @db.Uuid
+  admissionNumber String    @map("admission_number")
+  firstName       String    @map("first_name")
+  lastName        String    @map("last_name")
+  dateOfBirth     DateTime  @map("date_of_birth") @db.Date
+  gender          String
+  status          String    @default("active")
+  photoKey        String?   @map("photo_key")
+  photoThumbKey   String?   @map("photo_thumb_key")
+  photoStatus     String    @default("none") @map("photo_status")
+  createdAt       DateTime  @default(now()) @map("created_at")
+  updatedAt       DateTime  @updatedAt @map("updated_at")
+  deletedAt       DateTime? @map("deleted_at")
+
+  school             School                    @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  user               User?                     @relation("StudentUser", fields: [schoolId, userId], references: [schoolId, id], onDelete: Restrict)
+  studentGuardians   StudentGuardian[]
+  enrollments        Enrollment[]
+  matchedRequests    ParentConnectionRequest[]
+  photoUploadIntents PhotoUploadIntent[]
+
+  @@unique([schoolId, id])
+  @@index([schoolId])
+  @@map("students")
+}
+
+// ---------------------------------------------------------
+// 25. Guardians (Phase 15b, Tenant Scoped)
+// ---------------------------------------------------------
+model Guardian {
+  id        String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  schoolId  String    @map("school_id") @db.Uuid
+  userId    String?   @map("user_id") @db.Uuid
+  firstName String    @map("first_name")
+  lastName  String    @map("last_name")
+  phone     String
+  email     String?
+  address   String?
+  createdAt DateTime  @default(now()) @map("created_at")
+  updatedAt DateTime  @updatedAt @map("updated_at")
+  deletedAt DateTime? @map("deleted_at")
+
+  school           School            @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  user             User?             @relation("GuardianUser", fields: [schoolId, userId], references: [schoolId, id], onDelete: Restrict)
+  studentGuardians StudentGuardian[]
+
+  @@unique([schoolId, id])
+  @@index([schoolId])
+  @@map("guardians")
+}
+
+// ---------------------------------------------------------
+// 26. Student-Guardian Links (Phase 15b, Tenant Scoped)
+// ---------------------------------------------------------
+model StudentGuardian {
+  id              String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  schoolId        String    @map("school_id") @db.Uuid
+  studentId       String    @map("student_id") @db.Uuid
+  guardianId      String    @map("guardian_id") @db.Uuid
+  relationship    String
+  isPrimary       Boolean   @default(false) @map("is_primary")
+  hasPortalAccess Boolean   @default(true) @map("has_portal_access")
+  createdAt       DateTime  @default(now()) @map("created_at")
+  updatedAt       DateTime  @updatedAt @map("updated_at")
+  deletedAt       DateTime? @map("deleted_at")
+
+  school   School   @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  student  Student  @relation(fields: [schoolId, studentId], references: [schoolId, id], onDelete: Restrict)
+  guardian Guardian @relation(fields: [schoolId, guardianId], references: [schoolId, id], onDelete: Restrict)
+
+  @@index([schoolId])
+  @@index([schoolId, studentId])
+  @@index([schoolId, guardianId])
+  @@map("student_guardians")
+}
+
+// ---------------------------------------------------------
+// 27. Enrollments (Phase 15b, Tenant Scoped)
+// ---------------------------------------------------------
+model Enrollment {
+  id             String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  schoolId       String    @map("school_id") @db.Uuid
+  studentId      String    @map("student_id") @db.Uuid
+  academicYearId String    @map("academic_year_id") @db.Uuid
+  sectionId      String    @map("section_id") @db.Uuid
+  rollNumber     Int?      @map("roll_number")
+  status         String    @default("active")
+  enrolledAt     DateTime  @default(now()) @map("enrolled_at")
+  endedAt        DateTime? @map("ended_at")
+  createdAt      DateTime  @default(now()) @map("created_at")
+  updatedAt      DateTime  @updatedAt @map("updated_at")
+  deletedAt      DateTime? @map("deleted_at")
+
+  school       School       @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  student      Student      @relation(fields: [schoolId, studentId], references: [schoolId, id], onDelete: Restrict)
+  academicYear AcademicYear @relation(fields: [schoolId, academicYearId], references: [schoolId, id], onDelete: Restrict)
+  section      Section      @relation(fields: [schoolId, sectionId], references: [schoolId, id], onDelete: Restrict)
+
+  @@index([schoolId])
+  @@index([schoolId, academicYearId, sectionId])
+  @@index([schoolId, studentId])
+  @@map("enrollments")
+}
+
+// ---------------------------------------------------------
+// 28. Parent Connection Requests (Phase 15b, Tenant Scoped)
+// ---------------------------------------------------------
+model ParentConnectionRequest {
+  id                       String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  schoolId                 String    @map("school_id") @db.Uuid
+  parentUserId             String    @map("parent_user_id") @db.Uuid
+  submittedAdmissionNumber String    @map("submitted_admission_number")
+  submittedDateOfBirth     DateTime  @map("submitted_date_of_birth") @db.Date
+  relationship             String
+  matchedStudentId         String?   @map("matched_student_id") @db.Uuid
+  status                   String    @default("pending")
+  reviewedByUserId         String?   @map("reviewed_by_user_id") @db.Uuid
+  reviewedAt               DateTime? @map("reviewed_at")
+  createdAt                DateTime  @default(now()) @map("created_at")
+  updatedAt                DateTime  @updatedAt @map("updated_at")
+
+  school         School   @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  parentUser     User     @relation("ParentConnectionRequester", fields: [schoolId, parentUserId], references: [schoolId, id], onDelete: Restrict)
+  matchedStudent Student? @relation(fields: [schoolId, matchedStudentId], references: [schoolId, id], onDelete: Restrict)
+  reviewedByUser User?    @relation("ParentConnectionReviewer", fields: [schoolId, reviewedByUserId], references: [schoolId, id], onDelete: Restrict)
+
+  @@index([schoolId])
+  @@index([schoolId, status])
+  @@map("parent_connection_requests")
+}
+
+// ---------------------------------------------------------
+// 29. Photo Upload Intents (Phase 15b, Tenant Scoped)
+// ---------------------------------------------------------
+model PhotoUploadIntent {
+  id           String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  schoolId     String   @map("school_id") @db.Uuid
+  studentId    String   @map("student_id") @db.Uuid
+  objectKey    String   @map("object_key")
+  contentType  String   @map("content_type")
+  maxSizeBytes Int      @map("max_size_bytes")
+  status       String   @default("pending")
+  expiresAt    DateTime @map("expires_at")
+  createdAt    DateTime @default(now()) @map("created_at")
+  updatedAt    DateTime @updatedAt @map("updated_at")
+
+  school  School  @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  student Student @relation(fields: [schoolId, studentId], references: [schoolId, id], onDelete: Cascade)
+
+  @@index([schoolId])
+  @@index([status, expiresAt])
+  @@map("photo_upload_intents")
 }
 
 
