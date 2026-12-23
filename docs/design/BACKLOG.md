@@ -261,6 +261,26 @@ Deferred maintenance chores and dependency upgrades scheduled for execution at t
 - **Checklist Item**:
   - Add an endpoint and UI action (e.g., `POST /api/v1/academic/years/:targetYearId/copy-structure`) that copies sections (`classId`, `name`, `capacity`, optional `classTeacherUserId`) and `section_subjects` from a source academic year into the target year inside a single `withTenant` transaction, skipping or rejecting conflicts cleanly and auditing the bulk copy.
 
+### 47. Replace `bitnamilegacy/minio` CI Image with Maintained Digest-Pinned Image
+- **Context**: In Phase 15b, the CI workflow uses `bitnamilegacy/minio` for local S3-compatible object storage tests.
+- **Checklist Item**:
+  - Replace `bitnamilegacy/minio` in `.github/workflows/ci.yml` with a maintained MinIO (or compatible S3) image pinned by immutable SHA-256 digest.
+
+### 48. Split Large People E2E Tests into Focused Specs
+- **Context**: In Phase 15b, `test/people.e2e-spec.ts` covers staff, students, guardians, enrollments, parent requests, and photo pipelines in a single large file.
+- **Checklist Item**:
+  - Split `test/people.e2e-spec.ts` into smaller focused e2e spec files per sub-domain so failures isolate quickly.
+
+### 49. Measure Response Timing for Matching vs Non-Matching Parent Requests
+- **Context**: `POST /api/v1/people/parent-requests` returns identical response shapes for matching and non-matching student records, but timing parity has not yet been quantitatively benchmarked.
+- **Checklist Item**:
+  - Measure p50/p95/p99 response timing for matching vs non-matching parent connection requests and equalize work if a statistically significant timing oracle exists.
+
+### 50. Bulk Teacher Login Creation (Follow-up to Staff Bulk Import)
+- **Context**: In Phase 15c, staff bulk import creates `staff_profiles` records only (no `users` accounts and no invite emails sent). Teachers cannot be assigned as class teachers or subject teachers on sections until they have an active `users` login with the `teacher` role.
+- **Checklist Item**:
+  - Add an explicit opt-in bulk staff-invite / teacher-login provisioning flow (throttled and audited) so imported teachers can receive onboarding invites in bulk.
+
 
 
 
