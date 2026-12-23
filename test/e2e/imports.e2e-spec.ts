@@ -445,7 +445,7 @@ describe("Phase 15c: Bulk Import (CSV/XLSX, Worker, Privacy, RLS, 1,000-Row Perf
       .expect(200);
     expect(done.body.status).toBe("completed");
     expect(done.body.createdCount).toBe(1);
-    expect(await objectExists(up1.status === 201 ? up1.body.objectKey : up2.body.objectKey)).toBe(
+    expect(await objectExists(res1.status === 201 ? up1.body.objectKey : up2.body.objectKey)).toBe(
       false,
     );
   });
