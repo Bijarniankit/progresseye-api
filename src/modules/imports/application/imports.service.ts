@@ -742,16 +742,6 @@ export class ImportsService {
           addErr("roll_number", "INVALID_NUMBER", "roll_number must be a positive integer.");
         } else {
           rollNumber = Number(rollRaw);
-          if (sectionEntry) {
-            const rollKey = `${sectionEntry.id}::${rollNumber}`;
-            if (existingRollSet.has(rollKey) || seenRollInFile.has(rollKey)) {
-              addErr(
-                "roll_number",
-                "DUPLICATE_ROLL_NUMBER",
-                "roll_number already exists in this section.",
-              );
-            }
-          }
         }
       }
 
@@ -861,7 +851,17 @@ export class ImportsService {
       if (skipDuplicate) {
         skippedCount += 1;
       } else if (sectionEntry && rollNumber !== null) {
-        seenRollInFile.add(`${sectionEntry.id}::${rollNumber}`);
+        const rollKey = `${sectionEntry.id}::${rollNumber}`;
+        if (existingRollSet.has(rollKey) || seenRollInFile.has(rollKey)) {
+          addErr(
+            "roll_number",
+            "DUPLICATE_ROLL_NUMBER",
+            "roll_number already exists in this section.",
+          );
+          errors.push(...rowErrors);
+          continue;
+        }
+        seenRollInFile.add(rollKey);
       }
 
       // Track matched existing guardians for confirmation preview (masked, never full PII)
