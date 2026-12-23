@@ -40,7 +40,7 @@ CREATE TABLE "import_jobs" (
     CONSTRAINT "chk_import_jobs_school_not_nil" CHECK (school_id <> '00000000-0000-0000-0000-000000000000'::uuid),
     CONSTRAINT "chk_import_jobs_entity_type" CHECK (entity_type IN ('students', 'staff', 'subjects')),
     CONSTRAINT "chk_import_jobs_format" CHECK (format IN ('csv', 'xlsx')),
-    CONSTRAINT "chk_import_jobs_date_format" CHECK (date_format IN ('DD/MM/YYYY', 'YYYY-MM-DD')),
+    CONSTRAINT "chk_import_jobs_date_format" CHECK (date_format IN ('DD/MM/YYYY', 'YYYY-MM-DD', 'AUTO')),
     CONSTRAINT "chk_import_jobs_status" CHECK (status IN (
         'pending_dry_run',
         'validating',

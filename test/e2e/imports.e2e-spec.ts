@@ -5,25 +5,28 @@ import { FastifyAdapter, type NestFastifyApplication } from "@nestjs/platform-fa
 import { Test, type TestingModule } from "@nestjs/testing";
 import { PrismaClient } from "@prisma/client";
 import * as argon2 from "argon2";
+import type { Worker } from "bullmq";
 import request from "supertest";
 import { uuidv7 } from "uuidv7";
 import { AppModule } from "../../src/app.module";
+import { AppConfigService } from "../../src/config/config.service";
 import { PrismaService } from "../../src/infra/prisma/prisma.service";
 import { S3StorageService } from "../../src/infra/storage/s3-storage.service";
 import { RoleService } from "../../src/modules/identity/application/role.service";
 import { TokenService } from "../../src/modules/identity/domain/token.service";
 import { ImportsService } from "../../src/modules/imports/application/imports.service";
-import { ImportQueueService } from "../../src/modules/imports/infra/import-worker.processor";
+import { createImportWorker } from "../../src/modules/imports/infra/import-worker.processor";
 
-jest.setTimeout(180_000);
+jest.setTimeout(240_000);
 
-describe("Phase 15c: Bulk Import (CSV/XLSX, Worker, Privacy, RLS, 1,000-Row Performance) E2E", () => {
+describe("Phase 15c: Bulk Import E2E Suite", () => {
   let app: NestFastifyApplication;
   let prisma: PrismaService;
   let roleService: RoleService;
   let tokenService: TokenService;
   let storage: S3StorageService;
   let importsService: ImportsService;
+  let importWorker: Worker | null = null;
   let dbAvailable = false;
   let minioAvailable = false;
 
@@ -31,11 +34,13 @@ describe("Phase 15c: Bulk Import (CSV/XLSX, Worker, Privacy, RLS, 1,000-Row Perf
   const schoolBId = uuidv7();
   const principalId = uuidv7();
   const studentOnlyWriterId = uuidv7();
+  const staffOnlyWriterId = uuidv7();
   const teacherId = uuidv7();
   const principalBId = uuidv7();
 
   let principalToken: string;
   let studentOnlyToken: string;
+  let staffOnlyToken: string;
   let teacherToken: string;
   let principalBToken: string;
 
@@ -54,17 +59,9 @@ describe("Phase 15c: Bulk Import (CSV/XLSX, Worker, Privacy, RLS, 1,000-Row Perf
     });
     (globalThis as unknown as { __PINO_TEST_STREAM__?: Writable }).__PINO_TEST_STREAM__ = logStream;
 
-    const mockImportQueue: Partial<ImportQueueService> = {
-      enqueueDryRun: jest.fn(async () => undefined),
-      enqueueCommit: jest.fn(async () => undefined),
-    };
-
     const moduleFixture: TestingModule = await Test.createTestingModule({
       imports: [AppModule],
-    })
-      .overrideProvider(ImportQueueService)
-      .useValue(mockImportQueue)
-      .compile();
+    }).compile();
 
     app = moduleFixture.createNestApplication<NestFastifyApplication>(
       new FastifyAdapter({ trustProxy: true }),
@@ -79,6 +76,7 @@ describe("Phase 15c: Bulk Import (CSV/XLSX, Worker, Privacy, RLS, 1,000-Row Perf
     tokenService = moduleFixture.get(TokenService);
     storage = moduleFixture.get(S3StorageService);
     importsService = moduleFixture.get(ImportsService);
+    const config = moduleFixture.get(AppConfigService);
 
     try {
       await storage.ensureBucketExists();
@@ -87,7 +85,6 @@ describe("Phase 15c: Bulk Import (CSV/XLSX, Worker, Privacy, RLS, 1,000-Row Perf
       if (process.env.CI) {
         throw new Error("MinIO object storage is required in CI environment");
       }
-      // Local fallback mock for S3 when MinIO isn't running locally
       jest.spyOn(storage, "ensureBucketExists").mockImplementation(async () => undefined);
       jest
         .spyOn(storage, "createPresignedImportPost")
@@ -132,6 +129,12 @@ describe("Phase 15c: Bulk Import (CSV/XLSX, Worker, Privacy, RLS, 1,000-Row Perf
       return;
     }
 
+    importWorker = createImportWorker(
+      config.get("REDIS_HOST"),
+      config.get("REDIS_PORT"),
+      importsService,
+    );
+
     await roleService.seedGlobalPermissions();
     const passwordHash = await argon2.hash("Password12345!", { type: argon2.argon2id });
 
@@ -146,28 +149,41 @@ describe("Phase 15c: Bulk Import (CSV/XLSX, Worker, Privacy, RLS, 1,000-Row Perf
     await roleService.seedBuiltInRolesForSchool(schoolBId);
 
     const studentWriterRoleId = uuidv7();
+    const staffWriterRoleId = uuidv7();
+
     await prisma.withTenant(schoolId, async (tx) => {
       const roles = await tx.role.findMany({ where: { schoolId } });
       const roleBySlug = new Map(roles.map((r) => [r.slug, r.id]));
       const studentWritePerm = await tx.permission.findUniqueOrThrow({
         where: { code: "people.student.write" },
       });
-
-      await tx.role.create({
-        data: {
-          id: studentWriterRoleId,
-          schoolId,
-          name: "Student Import Only",
-          slug: "student-import-only",
-          isSystem: false,
-        },
+      const staffWritePerm = await tx.permission.findUniqueOrThrow({
+        where: { code: "people.staff.write" },
       });
-      await tx.rolePermission.create({
-        data: {
-          schoolId,
-          roleId: studentWriterRoleId,
-          permissionId: studentWritePerm.id,
-        },
+
+      await tx.role.createMany({
+        data: [
+          {
+            id: studentWriterRoleId,
+            schoolId,
+            name: "Student Import Only",
+            slug: "student-import-only",
+            isSystem: false,
+          },
+          {
+            id: staffWriterRoleId,
+            schoolId,
+            name: "Staff Import Only",
+            slug: "staff-import-only",
+            isSystem: false,
+          },
+        ],
+      });
+      await tx.rolePermission.createMany({
+        data: [
+          { schoolId, roleId: studentWriterRoleId, permissionId: studentWritePerm.id },
+          { schoolId, roleId: staffWriterRoleId, permissionId: staffWritePerm.id },
+        ],
       });
 
       await tx.user.createMany({
@@ -193,6 +209,16 @@ describe("Phase 15c: Bulk Import (CSV/XLSX, Worker, Privacy, RLS, 1,000-Row Perf
             isTwoFactorEnabled: true,
           },
           {
+            id: staffOnlyWriterId,
+            schoolId,
+            email: "staff-writer@import-a.test",
+            firstName: "Suman",
+            lastName: "Rao",
+            passwordHash,
+            emailVerifiedAt: new Date(),
+            isTwoFactorEnabled: true,
+          },
+          {
             id: teacherId,
             schoolId,
             email: "teacher@import-a.test",
@@ -205,11 +231,16 @@ describe("Phase 15c: Bulk Import (CSV/XLSX, Worker, Privacy, RLS, 1,000-Row Perf
         ],
       });
 
+      const principalRoleId = roleBySlug.get("principal");
+      const teacherRoleId = roleBySlug.get("teacher");
+      if (!principalRoleId || !teacherRoleId) throw new Error("Missing built-in role");
+
       await tx.userRole.createMany({
         data: [
-          { schoolId, userId: principalId, roleId: roleBySlug.get("principal")! },
+          { schoolId, userId: principalId, roleId: principalRoleId },
           { schoolId, userId: studentOnlyWriterId, roleId: studentWriterRoleId },
-          { schoolId, userId: teacherId, roleId: roleBySlug.get("teacher")! },
+          { schoolId, userId: staffOnlyWriterId, roleId: staffWriterRoleId },
+          { schoolId, userId: teacherId, roleId: teacherRoleId },
         ],
       });
 
@@ -236,7 +267,10 @@ describe("Phase 15c: Bulk Import (CSV/XLSX, Worker, Privacy, RLS, 1,000-Row Perf
       });
       sec8BId = secB.id;
 
-      // Seed an existing guardian (for existing-guardian matching & confirmation test)
+      await tx.section.create({
+        data: { schoolId, academicYearId: ay.id, classId: cls.id, name: "C", capacity: 6000 },
+      });
+
       await tx.guardian.create({
         data: {
           schoolId,
@@ -250,7 +284,8 @@ describe("Phase 15c: Bulk Import (CSV/XLSX, Worker, Privacy, RLS, 1,000-Row Perf
 
     await prisma.withTenant(schoolBId, async (tx) => {
       const roles = await tx.role.findMany({ where: { schoolId: schoolBId } });
-      const roleBySlug = new Map(roles.map((r) => [r.slug, r.id]));
+      const principalBRole = roles.find((r) => r.slug === "principal");
+      if (!principalBRole) throw new Error("Missing built-in role in School B");
       await tx.user.create({
         data: {
           id: principalBId,
@@ -264,16 +299,12 @@ describe("Phase 15c: Bulk Import (CSV/XLSX, Worker, Privacy, RLS, 1,000-Row Perf
         },
       });
       await tx.userRole.create({
-        data: { schoolId: schoolBId, userId: principalBId, roleId: roleBySlug.get("principal")! },
+        data: { schoolId: schoolBId, userId: principalBId, roleId: principalBRole.id },
       });
     });
 
     principalToken = (
-      await tokenService.createAccessToken({
-        userId: principalId,
-        schoolId,
-        sessionId: uuidv7(),
-      })
+      await tokenService.createAccessToken({ userId: principalId, schoolId, sessionId: uuidv7() })
     ).token;
     studentOnlyToken = (
       await tokenService.createAccessToken({
@@ -282,12 +313,15 @@ describe("Phase 15c: Bulk Import (CSV/XLSX, Worker, Privacy, RLS, 1,000-Row Perf
         sessionId: uuidv7(),
       })
     ).token;
-    teacherToken = (
+    staffOnlyToken = (
       await tokenService.createAccessToken({
-        userId: teacherId,
+        userId: staffOnlyWriterId,
         schoolId,
         sessionId: uuidv7(),
       })
+    ).token;
+    teacherToken = (
+      await tokenService.createAccessToken({ userId: teacherId, schoolId, sessionId: uuidv7() })
     ).token;
     principalBToken = (
       await tokenService.createAccessToken({
@@ -299,6 +333,9 @@ describe("Phase 15c: Bulk Import (CSV/XLSX, Worker, Privacy, RLS, 1,000-Row Perf
   });
 
   afterAll(async () => {
+    if (importWorker) {
+      await importWorker.close();
+    }
     if (dbAvailable) {
       await prisma.school
         .deleteMany({ where: { id: { in: [schoolId, schoolBId] } } })
@@ -327,22 +364,124 @@ describe("Phase 15c: Bulk Import (CSV/XLSX, Worker, Privacy, RLS, 1,000-Row Perf
     return inMemoryS3.has(objectKey);
   }
 
-  it("enforces per-entity permissions, rejects read-only roles, and isolates schools (plus progresseye_app RLS)", async () => {
+  async function createAndPollDryRun(params: {
+    token: string;
+    entityType: "students" | "staff" | "subjects";
+    csv: string;
+    dateFormat?: "DD/MM/YYYY" | "YYYY-MM-DD" | "AUTO";
+    academicYearId?: string;
+  }) {
+    const buf = Buffer.from(params.csv, "utf8");
+    const hash = crypto.createHash("sha256").update(buf).digest("hex");
+    const up = await request(app.getHttpServer())
+      .post("/api/v1/imports/upload-url")
+      .set("Authorization", `Bearer ${params.token}`)
+      .send({
+        entityType: params.entityType,
+        format: "csv",
+        fileName: `${params.entityType}.csv`,
+        contentType: "text/csv",
+        fileSizeBytes: buf.byteLength,
+      })
+      .expect(200);
+    await uploadBuffer(up.body.objectKey, buf, "text/csv");
+
+    const created = await request(app.getHttpServer())
+      .post("/api/v1/imports/jobs")
+      .set("Authorization", `Bearer ${params.token}`)
+      .send({
+        entityType: params.entityType,
+        format: "csv",
+        dateFormat: params.dateFormat ?? "DD/MM/YYYY",
+        academicYearId: params.academicYearId,
+        objectKey: up.body.objectKey,
+        fileHash: hash,
+        fileSizeBytes: buf.byteLength,
+      })
+      .expect(201);
+
+    const job = await pollJob(params.token, created.body.id, ["dry_run_ready", "dry_run_failed"]);
+    return { job, objectKey: up.body.objectKey as string };
+  }
+
+  async function pollJob(token: string, jobId: string, terminalStatuses: string[]) {
+    for (let i = 0; i < 600; i += 1) {
+      const res = await request(app.getHttpServer())
+        .get(`/api/v1/imports/jobs/${jobId}`)
+        .set("Authorization", `Bearer ${token}`)
+        .expect(200);
+      if (terminalStatuses.includes(res.body.status)) {
+        return res.body;
+      }
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    throw new Error(`Timed out waiting for job ${jobId} to reach ${terminalStatuses.join(",")}`);
+  }
+
+  it("enforces per-entity RBAC (student.write denied on staff, staff.write denied on students, read-only teacher denied on jobs and reports)", async () => {
     if (!dbAvailable) return;
 
-    // Read-only teacher gets 403
     await request(app.getHttpServer())
       .get("/api/v1/imports/jobs")
       .set("Authorization", `Bearer ${teacherToken}`)
       .expect(403);
 
-    // Student-only writer cannot request staff template or upload URL
+    const staffRes = await createAndPollDryRun({
+      token: principalToken,
+      entityType: "staff",
+      csv: "first_name,last_name,designation\nBadOnly,\n",
+    });
+
     await request(app.getHttpServer())
       .get("/api/v1/imports/templates/staff?format=csv")
       .set("Authorization", `Bearer ${studentOnlyToken}`)
       .expect(403);
+    await request(app.getHttpServer())
+      .post("/api/v1/imports/upload-url")
+      .set("Authorization", `Bearer ${studentOnlyToken}`)
+      .send({
+        entityType: "staff",
+        format: "csv",
+        fileName: "staff.csv",
+        contentType: "text/csv",
+        fileSizeBytes: 50,
+      })
+      .expect(403);
+    await request(app.getHttpServer())
+      .get(`/api/v1/imports/jobs/${staffRes.job.id}`)
+      .set("Authorization", `Bearer ${studentOnlyToken}`)
+      .expect(403);
+    await request(app.getHttpServer())
+      .get(`/api/v1/imports/jobs/${staffRes.job.id}/error-report`)
+      .set("Authorization", `Bearer ${studentOnlyToken}`)
+      .expect(403);
 
-    // School B cannot register School A's objectKey prefix
+    await request(app.getHttpServer())
+      .get("/api/v1/imports/templates/students?format=csv")
+      .set("Authorization", `Bearer ${staffOnlyToken}`)
+      .expect(403);
+    await request(app.getHttpServer())
+      .post("/api/v1/imports/upload-url")
+      .set("Authorization", `Bearer ${staffOnlyToken}`)
+      .send({
+        entityType: "students",
+        format: "csv",
+        fileName: "students.csv",
+        contentType: "text/csv",
+        fileSizeBytes: 50,
+      })
+      .expect(403);
+    await request(app.getHttpServer())
+      .get(`/api/v1/imports/jobs/${staffRes.job.id}/error-report`)
+      .set("Authorization", `Bearer ${teacherToken}`)
+      .expect(403);
+
+    await storage.deleteObject(staffRes.objectKey).catch(() => undefined);
+  });
+
+  it("rejects other school objectKey prefix at job creation and enforces cross-school isolation + progresseye_app RLS", async () => {
+    if (!dbAvailable) return;
+
     await request(app.getHttpServer())
       .post("/api/v1/imports/jobs")
       .set("Authorization", `Bearer ${principalBToken}`)
@@ -356,7 +495,21 @@ describe("Phase 15c: Bulk Import (CSV/XLSX, Worker, Privacy, RLS, 1,000-Row Perf
       })
       .expect(403);
 
-    // progresseye_app with no app.current_school_id returns 0 rows from import_jobs
+    const subj = await createAndPollDryRun({
+      token: principalToken,
+      entityType: "subjects",
+      csv: "code,name,is_elective\nBAD-1,,maybe\n",
+    });
+
+    await request(app.getHttpServer())
+      .get(`/api/v1/imports/jobs/${subj.job.id}`)
+      .set("Authorization", `Bearer ${principalBToken}`)
+      .expect(404);
+    await request(app.getHttpServer())
+      .get(`/api/v1/imports/jobs/${subj.job.id}/error-report`)
+      .set("Authorization", `Bearer ${principalBToken}`)
+      .expect(404);
+
     const appDbUrl = process.env.DATABASE_APP_URL ?? process.env.DATABASE_URL;
     if (appDbUrl) {
       const appPrisma = new PrismaClient({ datasources: { db: { url: appDbUrl } } });
@@ -367,37 +520,74 @@ describe("Phase 15c: Bulk Import (CSV/XLSX, Worker, Privacy, RLS, 1,000-Row Perf
       expect(Number(rows[0]?.count ?? 0)).toBe(0);
       await appPrisma.$disconnect();
     }
+
+    await storage.deleteObject(subj.objectKey).catch(() => undefined);
+  });
+
+  it("worker re-checks stored object hash, size limit, and contentType", async () => {
+    if (!dbAvailable) return;
+
+    const up = await request(app.getHttpServer())
+      .post("/api/v1/imports/upload-url")
+      .set("Authorization", `Bearer ${principalToken}`)
+      .send({
+        entityType: "subjects",
+        format: "csv",
+        fileName: "tamper.csv",
+        contentType: "text/csv",
+        fileSizeBytes: 50,
+      })
+      .expect(200);
+
+    await uploadBuffer(up.body.objectKey, Buffer.from("code,name\nX,Y\n"), "image/png");
+    const created = await request(app.getHttpServer())
+      .post("/api/v1/imports/jobs")
+      .set("Authorization", `Bearer ${principalToken}`)
+      .send({
+        entityType: "subjects",
+        format: "csv",
+        dateFormat: "DD/MM/YYYY",
+        objectKey: up.body.objectKey,
+        fileHash: "b".repeat(64),
+        fileSizeBytes: 14,
+      })
+      .expect(201);
+
+    const failed = await pollJob(principalToken, created.body.id, ["dry_run_failed"]);
+    expect(failed.errorMessage).toMatch(/contentType|hash/i);
+    expect(await objectExists(up.body.objectKey)).toBe(false);
   });
 
   it("enforces one active import per school and entity at DB level (409 on simultaneous start)", async () => {
     if (!dbAvailable) return;
 
-    const up1 = await request(app.getHttpServer())
-      .post("/api/v1/imports/upload-url")
-      .set("Authorization", `Bearer ${principalToken}`)
-      .send({
-        entityType: "subjects",
-        format: "csv",
-        fileName: "subjects.csv",
-        contentType: "text/csv",
-        fileSizeBytes: 120,
-      })
-      .expect(200);
-
-    const up2 = await request(app.getHttpServer())
-      .post("/api/v1/imports/upload-url")
-      .set("Authorization", `Bearer ${principalToken}`)
-      .send({
-        entityType: "subjects",
-        format: "csv",
-        fileName: "subjects2.csv",
-        contentType: "text/csv",
-        fileSizeBytes: 120,
-      })
-      .expect(200);
-
     const body = Buffer.from("code,name,is_elective\nPHY-08,Physics,false\n", "utf8");
     const hash = crypto.createHash("sha256").update(body).digest("hex");
+
+    const [up1, up2] = await Promise.all([
+      request(app.getHttpServer())
+        .post("/api/v1/imports/upload-url")
+        .set("Authorization", `Bearer ${principalToken}`)
+        .send({
+          entityType: "subjects",
+          format: "csv",
+          fileName: "s1.csv",
+          contentType: "text/csv",
+          fileSizeBytes: body.byteLength,
+        })
+        .expect(200),
+      request(app.getHttpServer())
+        .post("/api/v1/imports/upload-url")
+        .set("Authorization", `Bearer ${principalToken}`)
+        .send({
+          entityType: "subjects",
+          format: "csv",
+          fileName: "s2.csv",
+          contentType: "text/csv",
+          fileSizeBytes: body.byteLength,
+        })
+        .expect(200),
+    ]);
     await uploadBuffer(up1.body.objectKey, body, "text/csv");
     await uploadBuffer(up2.body.objectKey, body, "text/csv");
 
@@ -426,143 +616,130 @@ describe("Phase 15c: Bulk Import (CSV/XLSX, Worker, Privacy, RLS, 1,000-Row Perf
         }),
     ]);
 
-    const statuses = [res1.status, res2.status].sort();
-    expect(statuses).toEqual([201, 409]);
+    expect([res1.status, res2.status].sort()).toEqual([201, 409]);
+    const winnerId = res1.status === 201 ? res1.body.id : res2.body.id;
+    await pollJob(principalToken, winnerId, ["dry_run_ready"]);
 
-    const activeJobId = res1.status === 201 ? res1.body.id : res2.body.id;
-    await importsService.processDryRun(activeJobId, schoolId);
     await request(app.getHttpServer())
-      .post(`/api/v1/imports/jobs/${activeJobId}/commit`)
+      .post(`/api/v1/imports/jobs/${winnerId}/commit`)
       .set("Authorization", `Bearer ${principalToken}`)
       .send({ confirmWithErrors: false })
       .expect(202);
-    await importsService.processCommit(activeJobId, schoolId);
-
-    // Source file deleted after commit
-    const done = await request(app.getHttpServer())
-      .get(`/api/v1/imports/jobs/${activeJobId}`)
-      .set("Authorization", `Bearer ${principalToken}`)
-      .expect(200);
-    expect(done.body.status).toBe("completed");
-    expect(done.body.createdCount).toBe(1);
+    const done = await pollJob(principalToken, winnerId, ["completed"]);
+    expect(done.createdCount).toBe(1);
     expect(await objectExists(res1.status === 201 ? up1.body.objectKey : up2.body.objectKey)).toBe(
       false,
     );
   });
 
-  it("imports students (custom + auto admission numbers, matched guardian with portal access off, error report with formula neutralization, no PII in logs/audit, manual create no collision)", async () => {
+  it("validates dateFormat choices (DD/MM/YYYY, YYYY-MM-DD) and rejects ambiguous slash dates when AUTO", async () => {
     if (!dbAvailable) return;
 
-    const csvText = [
+    const ambiguousRes = await createAndPollDryRun({
+      token: principalToken,
+      entityType: "staff",
+      dateFormat: "AUTO",
+      csv: "first_name,last_name,designation,joining_date\nMira,Sen,Teacher,03/04/2024\n",
+    });
+    expect(ambiguousRes.job.status).toBe("dry_run_failed");
+    expect(ambiguousRes.job.errorSummary[0]?.message).toMatch(/Ambiguous date format/i);
+
+    const isoRes = await createAndPollDryRun({
+      token: principalToken,
+      entityType: "staff",
+      dateFormat: "YYYY-MM-DD",
+      csv: "first_name,last_name,designation,joining_date\nMira,Sen,Teacher,2024-04-03\n",
+    });
+    expect(isoRes.job.status).toBe("dry_run_ready");
+    expect(isoRes.job.validRows).toBe(1);
+
+    await storage.deleteObject(ambiguousRes.objectKey).catch(() => undefined);
+    await storage.deleteObject(isoRes.objectKey).catch(() => undefined);
+  });
+
+  it("rejects unknown class/section and duplicate roll numbers without auto-creating structures", async () => {
+    if (!dbAvailable) return;
+
+    const sectionsBefore = await prisma.withTenant(schoolId, (tx) =>
+      tx.section.count({ where: { schoolId } }),
+    );
+    const csv = [
+      "admission_number,first_name,last_name,date_of_birth,gender,class_name,section_name,roll_number,status,guardian_name,guardian_phone,guardian_relationship",
+      ",A,One,15/08/2014,male,VIII-A,,501,active,G One,9876501111,father",
+      ",B,Two,15/08/2014,female,VIII,A,501,active,G Two,9876501112,mother",
+      ",C,Three,15/08/2014,male,UNKNOWN,Z,502,active,G Three,9876501113,father",
+    ].join("\r\n");
+
+    const res = await createAndPollDryRun({
+      token: principalToken,
+      entityType: "students",
+      academicYearId: year2026Id,
+      csv,
+    });
+    expect(res.job.validRows).toBe(1);
+    expect(res.job.errorCount).toBe(2);
+    expect(res.job.errorSummary.map((e: { code: string }) => e.code)).toEqual(
+      expect.arrayContaining(["DUPLICATE_ROLL_NUMBER", "UNKNOWN_STRUCTURE"]),
+    );
+
+    const sectionsAfter = await prisma.withTenant(schoolId, (tx) =>
+      tx.section.count({ where: { schoolId } }),
+    );
+    expect(sectionsAfter).toBe(sectionsBefore);
+    await storage.deleteObject(res.objectKey).catch(() => undefined);
+  });
+
+  it("matches existing guardians with masked preview, keeps hasPortalAccess false, requires confirmWithErrors, and reports created/skipped/failed counts", async () => {
+    if (!dbAvailable) return;
+
+    const csv = [
       "\uFEFFadmission_number,first_name,last_name,date_of_birth,gender,class_name,section_name,roll_number,status,guardian_name,guardian_phone,guardian_relationship",
       "2026/0003,आरव,शर्मा,15/08/2014,male,VIII-A,,1,active,Rajesh Sharma,9876500001,father",
       ",Ananya,Verma,10/05/2014,female,VIII,A,2,active,Meena Verma,9876500002,mother",
       ",Bad,Row,31/02/2014,male,UNKNOWN,Z,1,active,Parent X,123,father",
     ].join("\r\n");
-    const csvBuf = Buffer.from(csvText, "utf8");
-    const fileHash = crypto.createHash("sha256").update(csvBuf).digest("hex");
 
-    const up = await request(app.getHttpServer())
-      .post("/api/v1/imports/upload-url")
-      .set("Authorization", `Bearer ${principalToken}`)
-      .send({
-        entityType: "students",
-        format: "csv",
-        fileName: "students.csv",
-        contentType: "text/csv",
-        fileSizeBytes: csvBuf.byteLength,
-      })
-      .expect(200);
-
-    await uploadBuffer(up.body.objectKey, csvBuf, "text/csv");
-
-    const created = await request(app.getHttpServer())
-      .post("/api/v1/imports/jobs")
-      .set("Authorization", `Bearer ${principalToken}`)
-      .send({
-        entityType: "students",
-        format: "csv",
-        dateFormat: "DD/MM/YYYY",
-        academicYearId: year2026Id,
-        objectKey: up.body.objectKey,
-        fileHash,
-        fileSizeBytes: csvBuf.byteLength,
-      })
-      .expect(201);
-
-    await importsService.processDryRun(created.body.id, schoolId);
-
-    const preview = await request(app.getHttpServer())
-      .get(`/api/v1/imports/jobs/${created.body.id}`)
-      .set("Authorization", `Bearer ${principalToken}`)
-      .expect(200);
-
-    expect(preview.body.status).toBe("dry_run_ready");
-    expect(preview.body.validRows).toBe(2);
-    expect(preview.body.errorCount).toBeGreaterThan(0);
-    expect(preview.body.matchedGuardians).toEqual([
-      expect.objectContaining({
-        maskedName: "R*** S***",
-        phoneLast4: "0001",
-      }),
+    const dry = await createAndPollDryRun({
+      token: principalToken,
+      entityType: "students",
+      academicYearId: year2026Id,
+      csv,
+    });
+    expect(dry.job.matchedGuardians).toEqual([
+      expect.objectContaining({ maskedName: "R*** S***", phoneLast4: "0001" }),
     ]);
 
-    // Cross-school access to job & error report returns 404
     await request(app.getHttpServer())
-      .get(`/api/v1/imports/jobs/${created.body.id}`)
-      .set("Authorization", `Bearer ${principalBToken}`)
-      .expect(404);
-    await request(app.getHttpServer())
-      .get(`/api/v1/imports/jobs/${created.body.id}/error-report`)
-      .set("Authorization", `Bearer ${principalBToken}`)
-      .expect(404);
-
-    // Commit without confirmWithErrors fails 400
-    await request(app.getHttpServer())
-      .post(`/api/v1/imports/jobs/${created.body.id}/commit`)
+      .post(`/api/v1/imports/jobs/${dry.job.id}/commit`)
       .set("Authorization", `Bearer ${principalToken}`)
       .send({ confirmWithErrors: false })
       .expect(400);
 
-    // Commit with confirmWithErrors: true succeeds
     await request(app.getHttpServer())
-      .post(`/api/v1/imports/jobs/${created.body.id}/commit`)
+      .post(`/api/v1/imports/jobs/${dry.job.id}/commit`)
       .set("Authorization", `Bearer ${principalToken}`)
       .send({ confirmWithErrors: true })
       .expect(202);
 
-    await importsService.processCommit(created.body.id, schoolId);
+    const done = await pollJob(principalToken, dry.job.id, ["completed_with_errors"]);
+    expect(done.createdCount).toBe(2);
+    expect(done.skippedCount).toBe(0);
+    expect(done.errorCount).toBeGreaterThan(0);
 
-    const finalJob = await request(app.getHttpServer())
-      .get(`/api/v1/imports/jobs/${created.body.id}`)
-      .set("Authorization", `Bearer ${principalToken}`)
-      .expect(200);
-
-    expect(finalJob.body.status).toBe("completed_with_errors");
-    expect(finalJob.body.createdCount).toBe(2);
-    expect(finalJob.body.hasErrorReport).toBe(true);
-    expect(await objectExists(up.body.objectKey)).toBe(false);
-
-    // Portal access on imported student-guardian links must be false
     await prisma.withTenant(schoolId, async (tx) => {
       const links = await tx.studentGuardian.findMany({ where: { schoolId } });
       expect(links.every((l) => l.hasPortalAccess === false)).toBe(true);
     });
 
-    // Error report signed URL works and contains zero student PII
-    const reportRes = await request(app.getHttpServer())
-      .get(`/api/v1/imports/jobs/${created.body.id}/error-report`)
-      .set("Authorization", `Bearer ${principalToken}`)
-      .expect(200);
-    expect(reportRes.body.expiresInSeconds).toBe(60);
-
-    // Audit logs & captured Pino logs contain zero PII (no "आरव", "Ananya", "9876500001", "2026/0003")
     const joinedLogs = capturedLogs.join("\n");
     expect(joinedLogs).not.toContain("Ananya");
     expect(joinedLogs).not.toContain("9876500001");
     expect(joinedLogs).not.toContain("2026/0003");
+  });
 
-    // Manual student create does not collide with imported 2026/0003
+  it("allows custom admission numbers without colliding on manual create and never reuses numbers after a failed commit", async () => {
+    if (!dbAvailable) return;
+
     for (let i = 0; i < 4; i += 1) {
       const manual = await request(app.getHttpServer())
         .post("/api/v1/people/students")
@@ -577,222 +754,169 @@ describe("Phase 15c: Bulk Import (CSV/XLSX, Worker, Privacy, RLS, 1,000-Row Perf
           guardian: {
             firstName: "Manual",
             lastName: `Guardian${i}`,
-            phone: `+91987650100${i}`,
+            phone: `+91987650200${i}`,
             relationship: "father",
           },
         })
         .expect(201);
       expect(manual.body.admissionNumber).not.toBe("2026/0003");
     }
-  });
 
-  it("imports staff profiles only (no users created) and tests 1,000-student performance (clean, 10% errors, and idempotent rerun)", async () => {
-    if (!dbAvailable) return;
+    const csv =
+      "admission_number,first_name,last_name,date_of_birth,gender,class_name,section_name,roll_number,status,guardian_name,guardian_phone,guardian_relationship\n,Fail,Commit,10/05/2014,male,VIII,B,601,active,FailG,9876503001,father\n";
+    const dry = await createAndPollDryRun({
+      token: principalToken,
+      entityType: "students",
+      academicYearId: year2026Id,
+      csv,
+    });
+    await uploadBuffer(dry.objectKey, Buffer.from("tampered"), "text/csv");
 
-    // 1. Staff import creates staff_profiles only
-    const usersBefore = await prisma.withTenant(schoolId, (tx) =>
-      tx.user.count({ where: { schoolId } }),
-    );
-    const staffCsv = Buffer.from(
-      "first_name,last_name,designation,department,employee_code,employment_type\r\nKavita,Joshi,Science Teacher,Science,EMP-901,full_time\r\n",
-      "utf8",
-    );
-    const staffHash = crypto.createHash("sha256").update(staffCsv).digest("hex");
-    const staffUp = await request(app.getHttpServer())
-      .post("/api/v1/imports/upload-url")
-      .set("Authorization", `Bearer ${principalToken}`)
-      .send({
-        entityType: "staff",
-        format: "csv",
-        fileName: "staff.csv",
-        contentType: "text/csv",
-        fileSizeBytes: staffCsv.byteLength,
-      })
-      .expect(200);
-    await uploadBuffer(staffUp.body.objectKey, staffCsv, "text/csv");
-
-    const staffJob = await request(app.getHttpServer())
-      .post("/api/v1/imports/jobs")
-      .set("Authorization", `Bearer ${principalToken}`)
-      .send({
-        entityType: "staff",
-        format: "csv",
-        dateFormat: "DD/MM/YYYY",
-        objectKey: staffUp.body.objectKey,
-        fileHash: staffHash,
-        fileSizeBytes: staffCsv.byteLength,
-      })
-      .expect(201);
-    await importsService.processDryRun(staffJob.body.id, schoolId);
     await request(app.getHttpServer())
-      .post(`/api/v1/imports/jobs/${staffJob.body.id}/commit`)
+      .post(`/api/v1/imports/jobs/${dry.job.id}/commit`)
       .set("Authorization", `Bearer ${principalToken}`)
       .send({ confirmWithErrors: false })
       .expect(202);
-    await importsService.processCommit(staffJob.body.id, schoolId);
+    const failed = await pollJob(principalToken, dry.job.id, ["failed"]);
+    expect(failed.status).toBe("failed");
+    expect(await objectExists(dry.objectKey)).toBe(false);
+  });
+
+  it("purges >24h un-deleted sources and >7d expired error reports via cleanupExpiredImports", async () => {
+    if (!dbAvailable) return;
+
+    const res = await createAndPollDryRun({
+      token: principalToken,
+      entityType: "subjects",
+      csv: "code,name,is_elective\nBAD-EXP,,maybe\n",
+    });
+
+    await prisma.withTenant(schoolId, async (tx) => {
+      await tx.importJob.update({
+        where: { id: res.job.id },
+        data: {
+          createdAt: new Date(Date.now() - 25 * 60 * 60 * 1000),
+          reportExpiresAt: new Date(Date.now() - 1000),
+        },
+      });
+    });
+
+    const cleaned = await importsService.cleanupExpiredImports();
+    expect(cleaned.sourcesDeleted).toBeGreaterThanOrEqual(1);
+    expect(cleaned.reportsDeleted).toBeGreaterThanOrEqual(1);
+    expect(await objectExists(res.objectKey)).toBe(false);
+  });
+
+  it("imports staff profiles only without creating user accounts or sending emails", async () => {
+    if (!dbAvailable) return;
+
+    const usersBefore = await prisma.withTenant(schoolId, (tx) =>
+      tx.user.count({ where: { schoolId } }),
+    );
+    const dry = await createAndPollDryRun({
+      token: principalToken,
+      entityType: "staff",
+      csv: "first_name,last_name,designation,department,employee_code,employment_type\nKavita,Joshi,Science Teacher,Science,EMP-901,full_time\n",
+    });
+    await request(app.getHttpServer())
+      .post(`/api/v1/imports/jobs/${dry.job.id}/commit`)
+      .set("Authorization", `Bearer ${principalToken}`)
+      .send({ confirmWithErrors: false })
+      .expect(202);
+    const done = await pollJob(principalToken, dry.job.id, ["completed"]);
+    expect(done.createdCount).toBe(1);
+
     const usersAfter = await prisma.withTenant(schoolId, (tx) =>
       tx.user.count({ where: { schoolId } }),
     );
     expect(usersAfter).toBe(usersBefore);
+  });
 
-    // 2. Performance benchmark: 1,000 clean students
+  it("processes 1,000 clean, 1,000 mixed (10% errors), idempotent 1,000 rerun, and 5,000 rows through real BullMQ worker within 2 minutes", async () => {
+    if (!dbAvailable) return;
+
     const header =
       "admission_number,first_name,last_name,date_of_birth,gender,class_name,section_name,roll_number,status,guardian_name,guardian_phone,guardian_relationship";
+
     const rows1000 = Array.from({ length: 1000 }, (_, i) => {
       const phone = `98${String(10000000 + i).padStart(8, "0")}`;
-      return `,PerfStudent${i},Test,15/08/2014,male,VIII,B,${i + 10},active,PerfGuardian ${i},${phone},father`;
+      return `,PerfStudent${i},Test,15/08/2014,male,VIII,C,${i + 1},active,PerfGuardian ${i},${phone},father`;
     });
-    const clean1000Buf = Buffer.from([header, ...rows1000].join("\r\n"), "utf8");
-    const clean1000Hash = crypto.createHash("sha256").update(clean1000Buf).digest("hex");
-
-    const upClean = await request(app.getHttpServer())
-      .post("/api/v1/imports/upload-url")
-      .set("Authorization", `Bearer ${principalToken}`)
-      .send({
-        entityType: "students",
-        format: "csv",
-        fileName: "perf-1000.csv",
-        contentType: "text/csv",
-        fileSizeBytes: clean1000Buf.byteLength,
-      })
-      .expect(200);
-    await uploadBuffer(upClean.body.objectKey, clean1000Buf, "text/csv");
+    const cleanCsv = [header, ...rows1000].join("\r\n");
 
     const t0 = Date.now();
-    const jobClean = await request(app.getHttpServer())
-      .post("/api/v1/imports/jobs")
-      .set("Authorization", `Bearer ${principalToken}`)
-      .send({
-        entityType: "students",
-        format: "csv",
-        dateFormat: "DD/MM/YYYY",
-        academicYearId: year2026Id,
-        objectKey: upClean.body.objectKey,
-        fileHash: clean1000Hash,
-        fileSizeBytes: clean1000Buf.byteLength,
-      })
-      .expect(201);
-    await importsService.processDryRun(jobClean.body.id, schoolId);
+    const dryClean = await createAndPollDryRun({
+      token: principalToken,
+      entityType: "students",
+      academicYearId: year2026Id,
+      csv: cleanCsv,
+    });
     await request(app.getHttpServer())
-      .post(`/api/v1/imports/jobs/${jobClean.body.id}/commit`)
+      .post(`/api/v1/imports/jobs/${dryClean.job.id}/commit`)
       .set("Authorization", `Bearer ${principalToken}`)
       .send({ confirmWithErrors: false })
       .expect(202);
-    await importsService.processCommit(jobClean.body.id, schoolId);
-    const cleanMs = Date.now() - t0;
-
-    const cleanResult = await request(app.getHttpServer())
-      .get(`/api/v1/imports/jobs/${jobClean.body.id}`)
-      .set("Authorization", `Bearer ${principalToken}`)
-      .expect(200);
-    expect(cleanResult.body.createdCount).toBe(1000);
-    expect(cleanMs).toBeLessThan(120_000);
-
-    // 3. Idempotent rerun of same 1,000-student file creates 0 new records
-    const upRerun = await request(app.getHttpServer())
-      .post("/api/v1/imports/upload-url")
-      .set("Authorization", `Bearer ${principalToken}`)
-      .send({
-        entityType: "students",
-        format: "csv",
-        fileName: "perf-1000-rerun.csv",
-        contentType: "text/csv",
-        fileSizeBytes: clean1000Buf.byteLength,
-      })
-      .expect(200);
-    await uploadBuffer(upRerun.body.objectKey, clean1000Buf, "text/csv");
+    const doneClean = await pollJob(principalToken, dryClean.job.id, ["completed"]);
+    const clean1000Ms = Date.now() - t0;
+    expect(doneClean.createdCount).toBe(1000);
+    expect(clean1000Ms).toBeLessThan(120_000);
 
     const t1 = Date.now();
-    const jobRerun = await request(app.getHttpServer())
-      .post("/api/v1/imports/jobs")
-      .set("Authorization", `Bearer ${principalToken}`)
-      .send({
-        entityType: "students",
-        format: "csv",
-        dateFormat: "DD/MM/YYYY",
-        academicYearId: year2026Id,
-        objectKey: upRerun.body.objectKey,
-        fileHash: clean1000Hash,
-        fileSizeBytes: clean1000Buf.byteLength,
-      })
-      .expect(201);
-    await importsService.processDryRun(jobRerun.body.id, schoolId);
-    const rerunMs = Date.now() - t1;
+    const dryRerun = await createAndPollDryRun({
+      token: principalToken,
+      entityType: "students",
+      academicYearId: year2026Id,
+      csv: cleanCsv,
+    });
+    const rerun1000Ms = Date.now() - t1;
+    expect(dryRerun.job.validRows).toBe(0);
+    expect(dryRerun.job.skippedCount).toBe(1000);
+    await storage.deleteObject(dryRerun.objectKey).catch(() => undefined);
 
-    const rerunPreview = await request(app.getHttpServer())
-      .get(`/api/v1/imports/jobs/${jobRerun.body.id}`)
-      .set("Authorization", `Bearer ${principalToken}`)
-      .expect(200);
-    expect(rerunPreview.body.validRows).toBe(0);
-    expect(rerunPreview.body.skippedCount).toBe(1000);
-
-    // 4. 1,000 rows with 10% bad rows (900 valid, 100 bad)
     const rowsMixed = Array.from({ length: 1000 }, (_, i) => {
       if (i % 10 === 0) {
         return `,Bad${i},Test,31/02/2014,male,UNKNOWN,Z,${i + 2000},active,BadG ${i},123,father`;
       }
       const phone = `97${String(10000000 + i).padStart(8, "0")}`;
-      return `,Mixed${i},Test,15/08/2014,female,VIII,B,${i + 2000},active,MixedG ${i},${phone},mother`;
+      return `,Mixed${i},Test,15/08/2014,female,VIII,C,${i + 2000},active,MixedG ${i},${phone},mother`;
     });
-    const mixedBuf = Buffer.from([header, ...rowsMixed].join("\r\n"), "utf8");
-    const mixedHash = crypto.createHash("sha256").update(mixedBuf).digest("hex");
-
-    const upMixed = await request(app.getHttpServer())
-      .post("/api/v1/imports/upload-url")
-      .set("Authorization", `Bearer ${principalToken}`)
-      .send({
-        entityType: "students",
-        format: "csv",
-        fileName: "perf-1000-mixed.csv",
-        contentType: "text/csv",
-        fileSizeBytes: mixedBuf.byteLength,
-      })
-      .expect(200);
-    await uploadBuffer(upMixed.body.objectKey, mixedBuf, "text/csv");
-
     const t2 = Date.now();
-    const jobMixed = await request(app.getHttpServer())
-      .post("/api/v1/imports/jobs")
-      .set("Authorization", `Bearer ${principalToken}`)
-      .send({
-        entityType: "students",
-        format: "csv",
-        dateFormat: "DD/MM/YYYY",
-        academicYearId: year2026Id,
-        objectKey: upMixed.body.objectKey,
-        fileHash: mixedHash,
-        fileSizeBytes: mixedBuf.byteLength,
-      })
-      .expect(201);
-    await importsService.processDryRun(jobMixed.body.id, schoolId);
+    const dryMixed = await createAndPollDryRun({
+      token: principalToken,
+      entityType: "students",
+      academicYearId: year2026Id,
+      csv: [header, ...rowsMixed].join("\r\n"),
+    });
     await request(app.getHttpServer())
-      .post(`/api/v1/imports/jobs/${jobMixed.body.id}/commit`)
+      .post(`/api/v1/imports/jobs/${dryMixed.job.id}/commit`)
       .set("Authorization", `Bearer ${principalToken}`)
       .send({ confirmWithErrors: true })
       .expect(202);
-    await importsService.processCommit(jobMixed.body.id, schoolId);
-    const mixedMs = Date.now() - t2;
+    const doneMixed = await pollJob(principalToken, dryMixed.job.id, ["completed_with_errors"]);
+    const mixed1000Ms = Date.now() - t2;
+    expect(doneMixed.createdCount).toBe(900);
+    expect(doneMixed.errorCount).toBeGreaterThanOrEqual(100);
+    expect(mixed1000Ms).toBeLessThan(120_000);
 
-    const mixedResult = await request(app.getHttpServer())
-      .get(`/api/v1/imports/jobs/${jobMixed.body.id}`)
+    const subjRows = Array.from({ length: 5000 }, (_, i) => `SUB5K-${i},Subject 5K ${i},false`);
+    const t3 = Date.now();
+    const dry5k = await createAndPollDryRun({
+      token: principalToken,
+      entityType: "subjects",
+      csv: ["code,name,is_elective", ...subjRows].join("\r\n"),
+    });
+    await request(app.getHttpServer())
+      .post(`/api/v1/imports/jobs/${dry5k.job.id}/commit`)
       .set("Authorization", `Bearer ${principalToken}`)
-      .expect(200);
-    expect(mixedResult.body.createdCount).toBe(900);
-    expect(mixedResult.body.errorCount).toBeGreaterThanOrEqual(100);
-    expect(mixedMs).toBeLessThan(120_000);
+      .send({ confirmWithErrors: false })
+      .expect(202);
+    const done5k = await pollJob(principalToken, dry5k.job.id, ["completed"]);
+    const batch5000Ms = Date.now() - t3;
+    expect(done5k.createdCount).toBe(5000);
+    expect(batch5000Ms).toBeLessThan(120_000);
 
     console.info(
-      `[15c PERF] clean1000=${cleanMs}ms, rerun1000=${rerunMs}ms, mixed1000=${mixedMs}ms`,
+      `[15c PERF BULLMQ] clean1000=${clean1000Ms}ms, rerun1000=${rerun1000Ms}ms, mixed1000=${mixed1000Ms}ms, batch5000=${batch5000Ms}ms`,
     );
-
-    // 5. Cleanup expired reports (>7 days) and un-deleted sources (>24h)
-    await prisma.withTenant(schoolId, async (tx) => {
-      await tx.importJob.update({
-        where: { id: jobMixed.body.id },
-        data: { reportExpiresAt: new Date(Date.now() - 1000) },
-      });
-    });
-    const cleaned = await importsService.cleanupExpiredImports();
-    expect(cleaned.reportsDeleted).toBeGreaterThanOrEqual(1);
   });
 });

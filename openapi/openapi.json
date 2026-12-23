@@ -7754,7 +7754,8 @@
             "type": "string",
             "enum": [
               "DD/MM/YYYY",
-              "YYYY-MM-DD"
+              "YYYY-MM-DD",
+              "AUTO"
             ],
             "x-nestjs_zod-uses-3-point-1-syntax": true
           },
@@ -7877,7 +7878,8 @@
             "type": "string",
             "enum": [
               "DD/MM/YYYY",
-              "YYYY-MM-DD"
+              "YYYY-MM-DD",
+              "AUTO"
             ]
           },
           "status": {

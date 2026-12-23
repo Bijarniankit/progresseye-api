@@ -10,7 +10,7 @@ export const MAX_XLSX_COMPRESSION_RATIO = 100;
 
 export type ImportEntityType = "students" | "staff" | "subjects";
 export type ImportFormat = "csv" | "xlsx";
-export type ImportDateFormat = "DD/MM/YYYY" | "YYYY-MM-DD";
+export type ImportDateFormat = "DD/MM/YYYY" | "YYYY-MM-DD" | "AUTO";
 
 export interface ImportRowError {
   rowNumber: number;
@@ -258,6 +258,26 @@ export function parseImportDate(
   const str = typeof raw === "string" ? raw.trim() : "";
   if (!str) {
     return { ok: false, message: "Date is required." };
+  }
+
+  if (dateFormat === "AUTO") {
+    const isoMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(str);
+    if (!isoMatch) {
+      return {
+        ok: false,
+        message: "Ambiguous date format; choose DD/MM/YYYY or YYYY-MM-DD.",
+      };
+    }
+    const year = Number(isoMatch[1]);
+    const month = Number(isoMatch[2]);
+    const day = Number(isoMatch[3]);
+    if (!isValidCalendarDate(year, month, day)) {
+      return { ok: false, message: "Date is not a valid calendar date." };
+    }
+    return {
+      ok: true,
+      isoDate: `${isoMatch[1]}-${isoMatch[2]}-${isoMatch[3]}`,
+    };
   }
 
   if (dateFormat === "YYYY-MM-DD") {

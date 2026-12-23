@@ -97,6 +97,11 @@ describe("ImportParser & File Safety (Phase 15c)", () => {
     });
     expect(parseImportDate("31/02/2014", "DD/MM/YYYY").ok).toBe(false);
     expect(parseImportDate("03/04/2015", "YYYY-MM-DD").ok).toBe(false);
+    expect(parseImportDate("03/04/2015", "AUTO").ok).toBe(false);
+    expect(parseImportDate("2015-04-03", "AUTO")).toEqual({
+      ok: true,
+      isoDate: "2015-04-03",
+    });
     expect(parseImportDate("2015-04-03", "YYYY-MM-DD")).toEqual({
       ok: true,
       isoDate: "2015-04-03",

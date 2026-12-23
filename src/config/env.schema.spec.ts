@@ -74,6 +74,7 @@ describe("Environment Configuration Validation", () => {
       S3_ENDPOINT: "https://s3.progresseye.com",
       S3_ACCESS_KEY_ID: "prod-s3-access-key",
       S3_SECRET_ACCESS_KEY: "prod-s3-secret-key",
+      IMPORT_FINGERPRINT_SECRET: "prod-import-fp-key-a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6",
     };
 
     it("should reject startup in production if TURNSTILE_ENABLED is not 'true'", () => {
@@ -157,6 +158,26 @@ describe("Environment Configuration Validation", () => {
           AUTH_LOG_HMAC_SECRET: "dev-auth-log-hmac-secret-min16ch",
         }),
       ).toThrow(/AUTH_LOG_HMAC_SECRET cannot use default development values in production/);
+    });
+
+    it("should reject startup in production if IMPORT_FINGERPRINT_SECRET is weak or default", () => {
+      expect(() =>
+        validateEnv({
+          ...baseProdConfig,
+          TURNSTILE_ENABLED: "true",
+          TURNSTILE_SECRET_KEY: "0x4AAAAAAAxRealCloudflareSecretKeyExample",
+          IMPORT_FINGERPRINT_SECRET: "dev-import-fingerprint-secret-min32ch",
+        }),
+      ).toThrow(/IMPORT_FINGERPRINT_SECRET must be at least 32 characters/);
+
+      expect(() =>
+        validateEnv({
+          ...baseProdConfig,
+          TURNSTILE_ENABLED: "true",
+          TURNSTILE_SECRET_KEY: "0x4AAAAAAAxRealCloudflareSecretKeyExample",
+          IMPORT_FINGERPRINT_SECRET: "too-short",
+        }),
+      ).toThrow(/IMPORT_FINGERPRINT_SECRET must be at least 32 characters/);
     });
 
     it("should reject startup in production if AUTH_GRACE_ENC_KEY is weak or default", () => {

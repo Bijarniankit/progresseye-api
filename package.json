@@ -9,7 +9,7 @@
     "dev": "nest start --watch",
     "start:debug": "nest start --debug --watch",
     "start:prod": "node dist/main",
-    "start:worker": "node dist/worker",
+    "start:worker": "node --max-old-space-size=512 dist/worker",
     "dev:worker": "ts-node-dev src/worker.ts",
     "lint": "biome check .",
     "lint:fix": "biome check --write .",

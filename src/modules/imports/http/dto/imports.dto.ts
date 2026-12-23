@@ -5,7 +5,7 @@ import { MAX_IMPORT_FILE_BYTES } from "../../../../infra/storage/s3-storage.serv
 
 export const importEntityEnum = z.enum(["students", "staff", "subjects"]);
 export const importFormatEnum = z.enum(["csv", "xlsx"]);
-export const importDateFormatEnum = z.enum(["DD/MM/YYYY", "YYYY-MM-DD"]);
+export const importDateFormatEnum = z.enum(["DD/MM/YYYY", "YYYY-MM-DD", "AUTO"]);
 
 const createUploadUrlSchema = z.object({
   entityType: importEntityEnum,
@@ -97,7 +97,7 @@ export class ImportJobResponseDto {
   @ApiProperty({ enum: ["csv", "xlsx"] })
   format!: string;
 
-  @ApiProperty({ enum: ["DD/MM/YYYY", "YYYY-MM-DD"] })
+  @ApiProperty({ enum: ["DD/MM/YYYY", "YYYY-MM-DD", "AUTO"] })
   dateFormat!: string;
 
   @ApiProperty()

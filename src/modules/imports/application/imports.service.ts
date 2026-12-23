@@ -168,7 +168,7 @@ export class ImportsService {
     dateOfBirthIso: string;
     guardianPhone: string;
   }): string {
-    const secret = this.config.get("AUTH_LOG_HMAC_SECRET");
+    const secret = this.config.get("IMPORT_FINGERPRINT_SECRET");
     const payload = [
       params.schoolId,
       params.firstName.normalize("NFC").trim().toLowerCase(),
@@ -547,6 +547,22 @@ export class ImportsService {
     const head = await this.storage.headObject(job.objectKey);
     if (head.contentLength <= 0 || head.contentLength > MAX_IMPORT_FILE_BYTES) {
       throw new Error(`Stored object size (${head.contentLength}) violates limit.`);
+    }
+
+    const allowedTypes =
+      job.format === "csv"
+        ? ["text/csv", "application/csv", "text/plain", "application/vnd.ms-excel"]
+        : [
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            "application/octet-stream",
+          ];
+    if (
+      head.contentType &&
+      !allowedTypes.some((t) => head.contentType?.toLowerCase().startsWith(t))
+    ) {
+      throw new Error(
+        `Stored object contentType (${head.contentType}) does not match ${job.format}.`,
+      );
     }
 
     const { buffer, contentLength } = await this.storage.getObjectBuffer(job.objectKey);
