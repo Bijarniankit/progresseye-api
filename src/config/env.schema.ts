@@ -47,6 +47,7 @@ export const baseEnvSchema = z.object({
   AUTH_LOG_HMAC_SECRET: z.string().min(16).default("dev-auth-log-hmac-secret-min16ch"),
   AUTH_GRACE_ENC_KEY: z.string().min(32).default("dev-insecure-grace-key-min32charslong!"),
   AUTH_TOTP_ENC_KEY: z.string().min(32).default("dev-insecure-totp-key-min32charslong!"),
+  IMPORT_FINGERPRINT_SECRET: z.string().min(32).default("dev-import-fingerprint-secret-min32ch"),
   AUTH_BREACHED_PASSWORD_CHECK_ENABLED: z.enum(["true", "false"]).default("false"),
 
   // Legacy auth secrets (deprecated in favor of AUTH_JWT_SECRET)
@@ -164,6 +165,23 @@ export const envSchema = baseEnvSchema.superRefine((data, ctx) => {
         path: ["AUTH_GRACE_ENC_KEY"],
         message:
           "AUTH_GRACE_ENC_KEY must be at least 32 characters and cannot use default/weak patterns in production.",
+      });
+    }
+
+    // Refuse weak or default IMPORT_FINGERPRINT_SECRET in production
+    const weakImportSecretPatterns = ["dev-import-fingerprint", "default", "secret", "123456"];
+    if (
+      !data.IMPORT_FINGERPRINT_SECRET ||
+      data.IMPORT_FINGERPRINT_SECRET.length < 32 ||
+      weakImportSecretPatterns.some((pattern) =>
+        data.IMPORT_FINGERPRINT_SECRET.toLowerCase().includes(pattern),
+      )
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["IMPORT_FINGERPRINT_SECRET"],
+        message:
+          "IMPORT_FINGERPRINT_SECRET must be at least 32 characters and cannot use default/weak patterns in production.",
       });
     }
   }

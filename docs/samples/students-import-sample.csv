@@ -1,0 +1,3 @@
+﻿# Note: Leave admission_number blank to auto-generate. Guardian portal access is off by default.
+admission_number,first_name,last_name,date_of_birth,gender,class_name,section_name,roll_number,status,guardian_name,guardian_phone,guardian_relationship,guardian_email,guardian_address,guardian2_name,guardian2_phone,guardian2_relationship,guardian2_email
+,Aarav,Sharma,15/08/2014,male,VIII,A,1,active,Rajesh Sharma,9876543210,father,rajesh.sharma@example.com,"12 MG Road, Jaipur",Sunita Sharma,9876543211,mother,

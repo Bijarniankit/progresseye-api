@@ -3,6 +3,14 @@ import { AppConfigService } from "./config/config.service";
 import { validateEnv } from "./config/env.schema";
 import { PrismaService } from "./infra/prisma/prisma.service";
 import { S3StorageService } from "./infra/storage/s3-storage.service";
+import { ImportsService } from "./modules/imports/application/imports.service";
+import {
+  createImportWorker,
+  IMPORT_CLEANUP_JOB,
+  IMPORT_STUCK_SWEEP_JOB,
+  ImportQueueService,
+  PEOPLE_IMPORT_QUEUE,
+} from "./modules/imports/infra/import-worker.processor";
 import {
   CLEANUP_UNCONFIRMED_PHOTOS_JOB,
   createPhotoWorker,
@@ -22,7 +30,10 @@ async function bootstrapWorker() {
   await prisma.$connect();
   const configService = new AppConfigService();
   const storage = new S3StorageService(configService);
+  const importQueueService = new ImportQueueService(configService);
+  const importsService = new ImportsService(prisma, storage, importQueueService, configService);
   const photoWorker = createPhotoWorker(redisHost, redisPort, prisma, storage);
+  const importWorker = createImportWorker(redisHost, redisPort, importsService, prisma, storage);
 
   const cleanupQueue = new Queue(PEOPLE_PHOTO_QUEUE, {
     connection: { host: redisHost, port: redisPort, maxRetriesPerRequest: null },
@@ -33,10 +44,27 @@ async function bootstrapWorker() {
     { name: CLEANUP_UNCONFIRMED_PHOTOS_JOB, data: {} },
   );
 
+  const importSchedulerQueue = new Queue(PEOPLE_IMPORT_QUEUE, {
+    connection: { host: redisHost, port: redisPort, maxRetriesPerRequest: null },
+  });
+  await importSchedulerQueue.upsertJobScheduler(
+    "cleanup-expired-imports-hourly",
+    { every: 60 * 60 * 1000 },
+    { name: IMPORT_CLEANUP_JOB, data: {} },
+  );
+  await importSchedulerQueue.upsertJobScheduler(
+    "sweep-stuck-imports-5m",
+    { every: 5 * 60 * 1000 },
+    { name: IMPORT_STUCK_SWEEP_JOB, data: {} },
+  );
+
   const shutdown = async (signal: string) => {
     console.log(`[ProgressEye Worker] Received ${signal}, shutting down gracefully...`);
     await photoWorker.close();
+    await importWorker.close();
     await cleanupQueue.close();
+    await importSchedulerQueue.close();
+    await importQueueService.onModuleDestroy();
     await prisma.$disconnect();
     process.exit(0);
   };

@@ -3598,6 +3598,269 @@
         ]
       }
     },
+    "/api/v1/imports/templates/{entity}": {
+      "get": {
+        "operationId": "ImportsController_getTemplate",
+        "parameters": [
+          {
+            "name": "entity",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "enum": [
+                "students",
+                "staff",
+                "subjects"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "name": "format",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "enum": [
+                "csv",
+                "xlsx"
+              ],
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Template file binary"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Download CSV or XLSX import template for an entity",
+        "tags": [
+          "Bulk Import"
+        ]
+      }
+    },
+    "/api/v1/imports/upload-url": {
+      "post": {
+        "operationId": "ImportsController_createUploadUrl",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateImportUploadUrlDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportUploadPostResponseDto"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Create presigned S3 upload POST for an import file",
+        "tags": [
+          "Bulk Import"
+        ]
+      }
+    },
+    "/api/v1/imports/jobs": {
+      "post": {
+        "operationId": "ImportsController_createJob",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateImportJobDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportJobResponseDto"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Register uploaded file and enqueue dry-run validation job",
+        "tags": [
+          "Bulk Import"
+        ]
+      },
+      "get": {
+        "operationId": "ImportsController_listJobs",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportJobListResponseDto"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "List recent bulk import jobs for permitted entities",
+        "tags": [
+          "Bulk Import"
+        ]
+      }
+    },
+    "/api/v1/imports/jobs/{id}": {
+      "get": {
+        "operationId": "ImportsController_getJob",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportJobResponseDto"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Get bulk import job status, dry-run preview, and counts",
+        "tags": [
+          "Bulk Import"
+        ]
+      }
+    },
+    "/api/v1/imports/jobs/{id}/commit": {
+      "post": {
+        "operationId": "ImportsController_commitJob",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CommitImportJobDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportJobResponseDto"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Confirm and enqueue worker commit for a dry-run-ready import job",
+        "tags": [
+          "Bulk Import"
+        ]
+      }
+    },
+    "/api/v1/imports/jobs/{id}/error-report": {
+      "get": {
+        "operationId": "ImportsController_getErrorReportUrl",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportErrorReportUrlResponseDto"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Get short-lived signed download URL for row-level error CSV",
+        "tags": [
+          "Bulk Import"
+        ]
+      }
+    },
     "/api/v1/platform/auth/login": {
       "post": {
         "description": "Verifies credentials and never issues an access token directly. Returns a 15-minute (900s) platform_pwd_change_pending token when mustChangePassword is true, or a 5-minute (300s) platform_2fa_pending / platform_2fa_setup_pending token otherwise.",
@@ -7376,6 +7639,351 @@
         ]
       },
       "PhotoReadUrlResponseDto": {
+        "type": "object",
+        "properties": {
+          "signedUrl": {
+            "type": "string"
+          },
+          "expiresInSeconds": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "signedUrl",
+          "expiresInSeconds"
+        ]
+      },
+      "CreateImportUploadUrlDto": {
+        "type": "object",
+        "properties": {
+          "entityType": {
+            "type": "string",
+            "enum": [
+              "students",
+              "staff",
+              "subjects"
+            ]
+          },
+          "format": {
+            "type": "string",
+            "enum": [
+              "csv",
+              "xlsx"
+            ]
+          },
+          "fileName": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 160
+          },
+          "contentType": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120
+          },
+          "fileSizeBytes": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 10485760
+          }
+        },
+        "required": [
+          "entityType",
+          "format",
+          "fileName",
+          "contentType",
+          "fileSizeBytes"
+        ]
+      },
+      "ImportUploadPostResponseDto": {
+        "type": "object",
+        "properties": {
+          "jobId": {
+            "type": "string"
+          },
+          "objectKey": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          },
+          "fields": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "maxSizeBytes": {
+            "type": "number"
+          },
+          "expiresInSeconds": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "jobId",
+          "objectKey",
+          "url",
+          "fields",
+          "maxSizeBytes",
+          "expiresInSeconds"
+        ]
+      },
+      "CreateImportJobDto": {
+        "type": "object",
+        "properties": {
+          "entityType": {
+            "type": "string",
+            "enum": [
+              "students",
+              "staff",
+              "subjects"
+            ],
+            "x-nestjs_zod-uses-3-point-1-syntax": true
+          },
+          "format": {
+            "type": "string",
+            "enum": [
+              "csv",
+              "xlsx"
+            ],
+            "x-nestjs_zod-uses-3-point-1-syntax": true
+          },
+          "dateFormat": {
+            "default": "DD/MM/YYYY",
+            "type": "string",
+            "enum": [
+              "DD/MM/YYYY",
+              "YYYY-MM-DD",
+              "AUTO"
+            ],
+            "x-nestjs_zod-uses-3-point-1-syntax": true
+          },
+          "academicYearId": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+            "x-nestjs_zod-uses-3-point-1-syntax": true
+          },
+          "objectKey": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 300,
+            "x-nestjs_zod-uses-3-point-1-syntax": true
+          },
+          "fileHash": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$",
+            "x-nestjs_zod-uses-3-point-1-syntax": true
+          },
+          "fileSizeBytes": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 10485760,
+            "x-nestjs_zod-uses-3-point-1-syntax": true
+          },
+          "columnMapping": {
+            "type": "object",
+            "propertyNames": {
+              "type": "string",
+              "minLength": 1
+            },
+            "additionalProperties": {
+              "type": "string",
+              "minLength": 1
+            },
+            "x-nestjs_zod-uses-3-point-1-syntax": true,
+            "x-nestjs_zod-self-required": false
+          }
+        },
+        "required": [
+          "entityType",
+          "format",
+          "objectKey",
+          "fileHash",
+          "fileSizeBytes"
+        ]
+      },
+      "MatchedGuardianPreviewDto": {
+        "type": "object",
+        "properties": {
+          "maskedName": {
+            "type": "string"
+          },
+          "phoneLast4": {
+            "type": "string"
+          },
+          "rowNumbers": {
+            "type": "array",
+            "items": {
+              "type": "number"
+            }
+          }
+        },
+        "required": [
+          "maskedName",
+          "phoneLast4",
+          "rowNumbers"
+        ]
+      },
+      "ImportRowErrorDto": {
+        "type": "object",
+        "properties": {
+          "rowNumber": {
+            "type": "number"
+          },
+          "field": {
+            "type": "string"
+          },
+          "code": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "rowNumber",
+          "field",
+          "code",
+          "message"
+        ]
+      },
+      "ImportJobResponseDto": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "entityType": {
+            "type": "string",
+            "enum": [
+              "students",
+              "staff",
+              "subjects"
+            ]
+          },
+          "academicYearId": {
+            "type": "string",
+            "nullable": true
+          },
+          "format": {
+            "type": "string",
+            "enum": [
+              "csv",
+              "xlsx"
+            ]
+          },
+          "dateFormat": {
+            "type": "string",
+            "enum": [
+              "DD/MM/YYYY",
+              "YYYY-MM-DD",
+              "AUTO"
+            ]
+          },
+          "status": {
+            "type": "string"
+          },
+          "totalRows": {
+            "type": "number"
+          },
+          "processedRows": {
+            "type": "number"
+          },
+          "validRows": {
+            "type": "number"
+          },
+          "createdCount": {
+            "type": "number"
+          },
+          "skippedCount": {
+            "type": "number"
+          },
+          "errorCount": {
+            "type": "number"
+          },
+          "matchedGuardians": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MatchedGuardianPreviewDto"
+            }
+          },
+          "previewRows": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": true
+            }
+          },
+          "errorSummary": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ImportRowErrorDto"
+            }
+          },
+          "hasErrorReport": {
+            "type": "boolean"
+          },
+          "errorMessage": {
+            "type": "string",
+            "nullable": true
+          },
+          "createdAt": {
+            "type": "string"
+          },
+          "completedAt": {
+            "type": "string",
+            "nullable": true
+          }
+        },
+        "required": [
+          "id",
+          "entityType",
+          "format",
+          "dateFormat",
+          "status",
+          "totalRows",
+          "processedRows",
+          "validRows",
+          "createdCount",
+          "skippedCount",
+          "errorCount",
+          "matchedGuardians",
+          "previewRows",
+          "errorSummary",
+          "hasErrorReport",
+          "createdAt"
+        ]
+      },
+      "ImportJobListResponseDto": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ImportJobResponseDto"
+            }
+          },
+          "total": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "items",
+          "total"
+        ]
+      },
+      "CommitImportJobDto": {
+        "type": "object",
+        "properties": {
+          "confirmWithErrors": {
+            "default": false,
+            "type": "boolean"
+          }
+        }
+      },
+      "ImportErrorReportUrlResponseDto": {
         "type": "object",
         "properties": {
           "signedUrl": {

@@ -1,0 +1,3 @@
+﻿# Note: Subjects are matched by unique code within the school.
+code,name,is_elective
+MATH-08,Mathematics,false
