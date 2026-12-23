@@ -69,6 +69,7 @@ model School {
   enrollments         Enrollment[]
   parentRequests      ParentConnectionRequest[]
   photoUploadIntents  PhotoUploadIntent[]
+  importJobs          ImportJob[]
 
   @@map("schools")
 }
@@ -92,6 +93,7 @@ model AcademicYear {
   terms       Term[]
   sections    Section[]
   enrollments Enrollment[]
+  importJobs  ImportJob[]
 
   @@unique([schoolId, id])
   @@index([schoolId])
@@ -135,6 +137,7 @@ model User {
   guardianProfile         Guardian[]                @relation("GuardianUser")
   parentRequests          ParentConnectionRequest[] @relation("ParentConnectionRequester")
   reviewedParentRequests  ParentConnectionRequest[] @relation("ParentConnectionReviewer")
+  importJobs              ImportJob[]               @relation("ImportJobCreator")
 
   @@unique([schoolId, id])
   @@index([schoolId])
@@ -673,6 +676,7 @@ model Student {
   photoKey        String?   @map("photo_key")
   photoThumbKey   String?   @map("photo_thumb_key")
   photoStatus     String    @default("none") @map("photo_status")
+  importHmac      String?   @map("import_hmac")
   createdAt       DateTime  @default(now()) @map("created_at")
   updatedAt       DateTime  @updatedAt @map("updated_at")
   deletedAt       DateTime? @map("deleted_at")
@@ -815,6 +819,50 @@ model PhotoUploadIntent {
   @@index([schoolId])
   @@index([status, expiresAt])
   @@map("photo_upload_intents")
+}
+
+// ---------------------------------------------------------
+// 30. Bulk Import Jobs (Phase 15c, Tenant Scoped)
+// ---------------------------------------------------------
+model ImportJob {
+  id               String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  schoolId         String    @map("school_id") @db.Uuid
+  createdByUserId  String    @map("created_by_user_id") @db.Uuid
+  entityType       String    @map("entity_type")
+  academicYearId   String?   @map("academic_year_id") @db.Uuid
+  format           String
+  dateFormat       String    @default("DD/MM/YYYY") @map("date_format")
+  objectKey        String    @map("object_key")
+  fileHash         String    @map("file_hash")
+  fileSizeBytes    Int       @map("file_size_bytes")
+  columnMapping    Json?     @map("column_mapping")
+  status           String    @default("pending_dry_run")
+  totalRows        Int       @default(0) @map("total_rows")
+  processedRows    Int       @default(0) @map("processed_rows")
+  validRows        Int       @default(0) @map("valid_rows")
+  createdCount     Int       @default(0) @map("created_count")
+  skippedCount     Int       @default(0) @map("skipped_count")
+  errorCount       Int       @default(0) @map("error_count")
+  matchedGuardians Json      @default("[]") @map("matched_guardians")
+  previewRows      Json      @default("[]") @map("preview_rows")
+  errorSummary     Json      @default("[]") @map("error_summary")
+  errorReportKey   String?   @map("error_report_key")
+  errorMessage     String?   @map("error_message")
+  sourceDeletedAt  DateTime? @map("source_deleted_at")
+  reportExpiresAt  DateTime? @map("report_expires_at")
+  reportDeletedAt  DateTime? @map("report_deleted_at")
+  startedAt        DateTime? @map("started_at")
+  completedAt      DateTime? @map("completed_at")
+  createdAt        DateTime  @default(now()) @map("created_at")
+  updatedAt        DateTime  @updatedAt @map("updated_at")
+
+  school       School        @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  createdBy    User          @relation("ImportJobCreator", fields: [schoolId, createdByUserId], references: [schoolId, id], onDelete: Restrict)
+  academicYear AcademicYear? @relation(fields: [schoolId, academicYearId], references: [schoolId, id], onDelete: Restrict)
+
+  @@index([schoolId, createdAt])
+  @@index([status, updatedAt])
+  @@map("import_jobs")
 }
 
 

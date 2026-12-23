@@ -756,17 +756,27 @@ export class PeopleService {
     academicYearId: string,
     yearPrefix: number,
   ): Promise<string> {
-    const rows = await tx.$queryRaw<Array<{ current_value: bigint }>>`
-      INSERT INTO "counters" ("school_id", "academic_year_id", "sequence_name", "current_value", "updated_at")
-      VALUES (${schoolId}::uuid, ${academicYearId}::uuid, 'student_admission', 1, CURRENT_TIMESTAMP(3))
-      ON CONFLICT ("school_id", "sequence_name", (COALESCE("academic_year_id", '00000000-0000-0000-0000-000000000000'::uuid)))
-      DO UPDATE SET
-        "current_value" = "counters"."current_value" + 1,
-        "updated_at" = CURRENT_TIMESTAMP(3)
-      RETURNING "current_value"
-    `;
-    const seq = rows[0]?.current_value ?? 1n;
-    return formatAdmissionNumber(yearPrefix, seq);
+    // Advance past any previously imported custom admission numbers matching YYYY/NNNN
+    while (true) {
+      const rows = await tx.$queryRaw<Array<{ current_value: bigint }>>`
+        INSERT INTO "counters" ("school_id", "academic_year_id", "sequence_name", "current_value", "updated_at")
+        VALUES (${schoolId}::uuid, ${academicYearId}::uuid, 'student_admission', 1, CURRENT_TIMESTAMP(3))
+        ON CONFLICT ("school_id", "sequence_name", (COALESCE("academic_year_id", '00000000-0000-0000-0000-000000000000'::uuid)))
+        DO UPDATE SET
+          "current_value" = "counters"."current_value" + 1,
+          "updated_at" = CURRENT_TIMESTAMP(3)
+        RETURNING "current_value"
+      `;
+      const seq = rows[0]?.current_value ?? 1n;
+      const candidate = formatAdmissionNumber(yearPrefix, seq);
+      const existing = await tx.student.findFirst({
+        where: { schoolId, admissionNumber: candidate },
+        select: { id: true },
+      });
+      if (!existing) {
+        return candidate;
+      }
+    }
   }
 
   async createStudent(
