@@ -3,7 +3,6 @@ import { Writable } from "node:stream";
 import fastifyCookie from "@fastify/cookie";
 import { FastifyAdapter, type NestFastifyApplication } from "@nestjs/platform-fastify";
 import { Test, type TestingModule } from "@nestjs/testing";
-import { PrismaClient } from "@prisma/client";
 import * as argon2 from "argon2";
 import type { Worker } from "bullmq";
 import request from "supertest";
@@ -405,7 +404,7 @@ describe("Phase 15c: Bulk Import E2E Suite", () => {
   }
 
   async function pollJob(token: string, jobId: string, terminalStatuses: string[]) {
-    for (let i = 0; i < 600; i += 1) {
+    for (let i = 0; i < 240; i += 1) {
       const res = await request(app.getHttpServer())
         .get(`/api/v1/imports/jobs/${jobId}`)
         .set("Authorization", `Bearer ${token}`)
@@ -413,7 +412,7 @@ describe("Phase 15c: Bulk Import E2E Suite", () => {
       if (terminalStatuses.includes(res.body.status)) {
         return res.body;
       }
-      await new Promise((r) => setTimeout(r, 100));
+      await new Promise((r) => setTimeout(r, 500));
     }
     throw new Error(`Timed out waiting for job ${jobId} to reach ${terminalStatuses.join(",")}`);
   }
@@ -510,16 +509,14 @@ describe("Phase 15c: Bulk Import E2E Suite", () => {
       .set("Authorization", `Bearer ${principalBToken}`)
       .expect(404);
 
-    const appDbUrl = process.env.DATABASE_APP_URL ?? process.env.DATABASE_URL;
-    if (appDbUrl) {
-      const appPrisma = new PrismaClient({ datasources: { db: { url: appDbUrl } } });
-      await appPrisma.$connect();
-      const rows = await appPrisma.$queryRaw<Array<{ count: bigint }>>`
+    const rows = await prisma.$transaction(async (tx) => {
+      await tx.$executeRawUnsafe("SET LOCAL ROLE progresseye_app;");
+      await tx.$executeRawUnsafe("SELECT set_config('app.current_school_id', '', true);");
+      return tx.$queryRaw<Array<{ count: bigint }>>`
         SELECT COUNT(*)::bigint AS count FROM "import_jobs"
       `;
-      expect(Number(rows[0]?.count ?? 0)).toBe(0);
-      await appPrisma.$disconnect();
-    }
+    });
+    expect(Number(rows[0]?.count ?? 0)).toBe(0);
 
     await storage.deleteObject(subj.objectKey).catch(() => undefined);
   });
