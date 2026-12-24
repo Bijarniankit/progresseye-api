@@ -263,8 +263,14 @@ export class AttendanceController {
   ): Promise<{ deleted: boolean; id: string }> {
     return this.attendanceService.deleteDevice(req.user.schoolId, req.user.userId, id);
   }
+}
 
-  @Post("devices/punch")
+@ApiTags("Attendance Devices")
+@Controller("attendance/devices")
+export class AttendanceDevicePunchController {
+  constructor(private readonly attendanceService: AttendanceService) {}
+
+  @Post("punch")
   @Public("Device HMAC-SHA256 authenticated punch ingestion endpoint")
   @AuditExempt("Machine-to-machine device punch logged in attendance_device_punches")
   @HttpCode(HttpStatus.OK)

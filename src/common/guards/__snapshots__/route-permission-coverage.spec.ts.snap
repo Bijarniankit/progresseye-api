@@ -68,7 +68,7 @@ exports[`Route Permission Coverage (Phase 13) should match committed routes snap
   "POST   /api/v1/attendance/devices                    AttendanceController.registerDevice                 RBAC: attendance.override.manage",
   "POST   /api/v1/attendance/devices/:id/revoke-secondary-key AttendanceController.revokeSecondaryKey             RBAC: attendance.override.manage",
   "POST   /api/v1/attendance/devices/:id/rotate-key     AttendanceController.rotateDeviceKey                RBAC: attendance.override.manage",
-  "POST   /api/v1/attendance/devices/punch              AttendanceController.recordDevicePunch              PUBLIC: Device HMAC-SHA256 authenticated punch ingestion endpoint",
+  "POST   /api/v1/attendance/devices/punch              AttendanceDevicePunchController.recordDevicePunch              PUBLIC: Device HMAC-SHA256 authenticated punch ingestion endpoint",
   "POST   /api/v1/attendance/records/bulk               AttendanceController.bulkMark                       RBAC: attendance.record.write",
   "POST   /api/v1/auth/2fa/disable                      AuthController.disable2Fa                     AUTH: Authenticated user two-factor disablement",
   "POST   /api/v1/auth/2fa/enable                       AuthController.enable2Fa                      AUTH: Authenticated user two-factor enablement with first verified code",
