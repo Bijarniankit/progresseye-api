@@ -8,14 +8,14 @@ import {
 } from "./permissions.catalog";
 
 describe("Permissions Catalog (Phase 13b-2)", () => {
-  it("should have exactly 44 total permissions in catalog (5 platform, 39 tenant)", () => {
-    expect(PERMISSIONS_CATALOG).toHaveLength(44);
+  it("should have exactly 48 total permissions in catalog (5 platform, 43 tenant)", () => {
+    expect(PERMISSIONS_CATALOG).toHaveLength(48);
 
     const platformPerms = PERMISSIONS_CATALOG.filter((p) => isPlatformPermission(p.code));
     const tenantPerms = PERMISSIONS_CATALOG.filter((p) => !isPlatformPermission(p.code));
 
     expect(platformPerms).toHaveLength(5);
-    expect(tenantPerms).toHaveLength(39);
+    expect(tenantPerms).toHaveLength(43);
 
     const expectedPlatformCodes = [
       "platform.school.create",
@@ -90,10 +90,10 @@ describe("Permissions Catalog (Phase 13b-2)", () => {
     }
   });
 
-  it("should verify principal role holds exactly 38 non-platform tenant permissions (all tenant perms except parent self-service finance.payment.pay)", () => {
+  it("should verify principal role holds exactly 42 non-platform tenant permissions (all tenant perms except parent self-service finance.payment.pay)", () => {
     const principalRole = TENANT_BUILT_IN_ROLES.find((r) => r.slug === "principal");
     expect(principalRole).toBeDefined();
-    expect(principalRole?.permissions).toHaveLength(38);
+    expect(principalRole?.permissions).toHaveLength(42);
 
     const tenantPermCodes = PERMISSIONS_CATALOG.filter(
       (p) => !isPlatformPermission(p.code) && p.code !== "finance.payment.pay",
@@ -101,10 +101,10 @@ describe("Permissions Catalog (Phase 13b-2)", () => {
     expect(principalRole?.permissions.sort()).toEqual(tenantPermCodes.sort());
   });
 
-  it("should verify parent role holds exactly 7 permissions with finance.payment.pay and without finance.payment.record", () => {
+  it("should verify parent role holds exactly 8 permissions with finance.payment.pay and without finance.payment.record", () => {
     const parent = TENANT_BUILT_IN_ROLES.find((r) => r.slug === "parent");
     expect(parent).toBeDefined();
-    expect(parent?.permissions).toHaveLength(7);
+    expect(parent?.permissions).toHaveLength(8);
     expect(parent?.permissions).toContain("finance.payment.pay");
     expect(parent?.permissions).not.toContain("finance.payment.record");
   });

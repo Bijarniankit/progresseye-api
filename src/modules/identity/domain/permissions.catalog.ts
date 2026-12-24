@@ -127,6 +127,26 @@ export const PERMISSIONS_CATALOG: PermissionDefinition[] = [
     module: "academic",
     description: "Create and modify classes and course schedules",
   },
+  {
+    code: "timetable.slot.read",
+    module: "timetable",
+    description: "View school timetable periods, slots, rooms, and substitutions",
+  },
+  {
+    code: "timetable.slot.write",
+    module: "timetable",
+    description: "Create and modify timetable periods, rooms, slots, and substitutions",
+  },
+  {
+    code: "timetable.leave.request",
+    module: "timetable",
+    description: "Submit and cancel own teacher leave requests",
+  },
+  {
+    code: "timetable.leave.approve",
+    module: "timetable",
+    description: "Approve, reject, or revoke teacher leave requests",
+  },
 
   // --- People Module ---
   {
@@ -359,6 +379,10 @@ export const TENANT_BUILT_IN_ROLES: BuiltInRoleDefinition[] = [
       "academic.year.manage",
       "academic.class.read",
       "academic.class.write",
+      "timetable.slot.read",
+      "timetable.slot.write",
+      "timetable.leave.request",
+      "timetable.leave.approve",
       "people.student.read",
       "people.student.write",
       "people.staff.read",
@@ -388,6 +412,8 @@ export const TENANT_BUILT_IN_ROLES: BuiltInRoleDefinition[] = [
     description: "Academic educator with class attendance and grading authority",
     permissions: [
       "academic.class.read",
+      "timetable.slot.read",
+      "timetable.leave.request",
       "people.student.read",
       "attendance.record.read",
       "attendance.record.write",
@@ -404,6 +430,7 @@ export const TENANT_BUILT_IN_ROLES: BuiltInRoleDefinition[] = [
       "Student with read-only access to own academic records, attendance, and fee invoices",
     permissions: [
       "academic.class.read",
+      "timetable.slot.read",
       "people.student.read",
       "attendance.record.read",
       "assessment.exam.read",
@@ -418,6 +445,7 @@ export const TENANT_BUILT_IN_ROLES: BuiltInRoleDefinition[] = [
     description: "Guardian with access to linked children's attendance, grades, and fee settlement",
     permissions: [
       "people.student.read",
+      "timetable.slot.read",
       "attendance.record.read",
       "assessment.exam.read",
       "finance.invoice.read",

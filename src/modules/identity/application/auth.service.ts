@@ -886,6 +886,7 @@ export class AuthService {
       schoolId,
       inviteId: invite.id,
       roleId: invite.roleId,
+      staffProfileId: invite.staffProfileId ?? null,
       email: invite.email,
       firstName: dto.firstName?.trim() || invite.firstName || "Staff",
       lastName: dto.lastName?.trim() || invite.lastName || "Member",

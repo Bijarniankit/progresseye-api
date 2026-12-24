@@ -744,6 +744,7 @@ export class SessionRepository {
     schoolId: string;
     inviteId: string;
     roleId: string;
+    staffProfileId?: string | null;
     email: string;
     firstName: string;
     lastName: string;
@@ -774,7 +775,43 @@ export class SessionRepository {
         },
       });
 
-      // 3. Mark invite used
+      // 3. Link existing staff_profiles row (explicit staffProfileId or unambiguous name match)
+      if (params.staffProfileId) {
+        await tx.staffProfile.updateMany({
+          where: {
+            id: params.staffProfileId,
+            schoolId: params.schoolId,
+            deletedAt: null,
+            userId: null,
+          },
+          data: { userId: user.id },
+        });
+      } else {
+        const candidates = await tx.staffProfile.findMany({
+          where: {
+            schoolId: params.schoolId,
+            deletedAt: null,
+            userId: null,
+            firstName: { equals: params.firstName, mode: "insensitive" },
+            lastName: { equals: params.lastName, mode: "insensitive" },
+          },
+          select: { id: true },
+          take: 2,
+        });
+        if (candidates.length === 1 && candidates[0]) {
+          await tx.staffProfile.updateMany({
+            where: {
+              id: candidates[0].id,
+              schoolId: params.schoolId,
+              deletedAt: null,
+              userId: null,
+            },
+            data: { userId: user.id },
+          });
+        }
+      }
+
+      // 4. Mark invite used
       await tx.schoolInvite.update({
         where: { id: params.inviteId },
         data: { usedAt: new Date() },

@@ -6,6 +6,7 @@ export const CreateStaffInviteSchema = z.object({
   email: z.string().trim().email("Valid email address is required").toLowerCase(),
   firstName: z.string().trim().min(1).max(100).optional(),
   lastName: z.string().trim().min(1).max(100).optional(),
+  staffProfileId: z.string().uuid("Valid staff profile UUID is required").optional(),
 });
 
 export class CreateStaffInviteDto extends createZodDto(CreateStaffInviteSchema) {}
