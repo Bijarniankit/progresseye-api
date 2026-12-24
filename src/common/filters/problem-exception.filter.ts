@@ -31,12 +31,17 @@ export class ProblemExceptionFilter implements ExceptionFilter {
     const traceId =
       (request.headers["x-request-id"] as string | undefined) ?? request.id ?? "unknown";
 
-    const { code, title, detail, invalidParams, blockedPermissions } = this.extractErrorMetadata(
-      exception,
-      status,
-    );
+    const { code, title, detail, invalidParams, blockedPermissions, conflictingSubstitutions } =
+      this.extractErrorMetadata(exception, status);
 
-    const problem: ProblemDetails = {
+    const problem: ProblemDetails & {
+      conflictingSubstitutions?: Array<{
+        id: string;
+        slotId: string;
+        periodId: string;
+        substituteDate: string;
+      }>;
+    } = {
       type: `/errors/${code}`,
       title,
       status,
@@ -47,6 +52,9 @@ export class ProblemExceptionFilter implements ExceptionFilter {
       traceId,
       ...(invalidParams && invalidParams.length > 0 ? { invalidParams } : {}),
       ...(blockedPermissions && blockedPermissions.length > 0 ? { blockedPermissions } : {}),
+      ...(conflictingSubstitutions && conflictingSubstitutions.length > 0
+        ? { conflictingSubstitutions }
+        : {}),
     };
 
     if (status >= 500) {
@@ -81,6 +89,12 @@ export class ProblemExceptionFilter implements ExceptionFilter {
     detail: string;
     invalidParams?: Array<{ name: string; reason: string }>;
     blockedPermissions?: string[];
+    conflictingSubstitutions?: Array<{
+      id: string;
+      slotId: string;
+      periodId: string;
+      substituteDate: string;
+    }>;
   } {
     if (status === HttpStatus.PAYLOAD_TOO_LARGE) {
       return {
@@ -179,6 +193,9 @@ export class ProblemExceptionFilter implements ExceptionFilter {
       let code = this.statusCodeToErrorCode(status);
       let detail = exception.message;
       let blockedPermissions: string[] | undefined;
+      let conflictingSubstitutions:
+        | Array<{ id: string; slotId: string; periodId: string; substituteDate: string }>
+        | undefined;
 
       if (typeof response === "string") {
         detail = response;
@@ -187,6 +204,7 @@ export class ProblemExceptionFilter implements ExceptionFilter {
           code?: unknown;
           message?: string | string[];
           blockedPermissions?: unknown;
+          conflictingSubstitutions?: unknown;
         };
 
         if (
@@ -208,6 +226,26 @@ export class ProblemExceptionFilter implements ExceptionFilter {
         ) {
           blockedPermissions = resp.blockedPermissions;
         }
+
+        if (
+          Array.isArray(resp.conflictingSubstitutions) &&
+          resp.conflictingSubstitutions.every(
+            (item) =>
+              typeof item === "object" &&
+              item !== null &&
+              typeof (item as Record<string, unknown>).id === "string" &&
+              typeof (item as Record<string, unknown>).slotId === "string" &&
+              typeof (item as Record<string, unknown>).periodId === "string" &&
+              typeof (item as Record<string, unknown>).substituteDate === "string",
+          )
+        ) {
+          conflictingSubstitutions = resp.conflictingSubstitutions as Array<{
+            id: string;
+            slotId: string;
+            periodId: string;
+            substituteDate: string;
+          }>;
+        }
       }
 
       return {
@@ -215,6 +253,7 @@ export class ProblemExceptionFilter implements ExceptionFilter {
         title: defaultTitle,
         detail,
         blockedPermissions,
+        conflictingSubstitutions,
       };
     }
 
