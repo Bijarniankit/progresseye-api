@@ -1,5 +1,6 @@
-import { Injectable } from "@nestjs/common";
+import { ConflictException, Injectable } from "@nestjs/common";
 import { Prisma } from "@prisma/client";
+import { ErrorCode } from "../../../common/errors/error-codes.enum";
 import { PrismaService } from "../../../infra/prisma/prisma.service";
 
 export interface CreateSessionParams {
@@ -775,9 +776,29 @@ export class SessionRepository {
         },
       });
 
-      // 3. Link existing staff_profiles row (explicit staffProfileId or unambiguous name match)
+      // 3. Link existing staff_profiles row ONLY via explicit staffProfileId set on the invite
       if (params.staffProfileId) {
-        await tx.staffProfile.updateMany({
+        const staffProfile = await tx.staffProfile.findFirst({
+          where: {
+            id: params.staffProfileId,
+            schoolId: params.schoolId,
+          },
+          select: { id: true, userId: true, deletedAt: true },
+        });
+        if (!staffProfile || staffProfile.deletedAt !== null) {
+          throw new ConflictException({
+            code: ErrorCode.CONFLICT,
+            message: "Invited staff profile was deleted or does not exist",
+          });
+        }
+        if (staffProfile.userId !== null) {
+          throw new ConflictException({
+            code: ErrorCode.CONFLICT,
+            message: "Invited staff profile is already linked to a user",
+          });
+        }
+
+        const linked = await tx.staffProfile.updateMany({
           where: {
             id: params.staffProfileId,
             schoolId: params.schoolId,
@@ -786,27 +807,10 @@ export class SessionRepository {
           },
           data: { userId: user.id },
         });
-      } else {
-        const candidates = await tx.staffProfile.findMany({
-          where: {
-            schoolId: params.schoolId,
-            deletedAt: null,
-            userId: null,
-            firstName: { equals: params.firstName, mode: "insensitive" },
-            lastName: { equals: params.lastName, mode: "insensitive" },
-          },
-          select: { id: true },
-          take: 2,
-        });
-        if (candidates.length === 1 && candidates[0]) {
-          await tx.staffProfile.updateMany({
-            where: {
-              id: candidates[0].id,
-              schoolId: params.schoolId,
-              deletedAt: null,
-              userId: null,
-            },
-            data: { userId: user.id },
+        if (linked.count !== 1) {
+          throw new ConflictException({
+            code: ErrorCode.CONFLICT,
+            message: "Invited staff profile could not be linked",
           });
         }
       }

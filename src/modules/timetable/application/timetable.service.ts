@@ -547,33 +547,36 @@ export class TimetableService {
     }
   }
 
-  private mapSlotRow(row: {
-    id: string;
-    schoolId: string;
-    academicYearId: string;
-    sectionId: string;
-    subjectId: string;
-    teacherStaffId: string;
-    roomId: string | null;
-    periodId: string;
-    dayOfWeek: number;
-    effectiveFrom: Date;
-    effectiveTo: Date;
-    createdAt: Date;
-    updatedAt: Date;
-    section: { name: string; schoolClass: { name: string } };
-    subject: { name: string; code: string };
-    teacherStaff: {
+  private mapSlotRow(
+    row: {
       id: string;
-      firstName: string;
-      lastName: string;
-      designation: string;
-      isActive: boolean;
-      userId: string | null;
-    };
-    room: { name: string } | null;
-    period: { name: string; startMinute: number; endMinute: number };
-  }): TimetableSlotResponseDto {
+      schoolId: string;
+      academicYearId: string;
+      sectionId: string;
+      subjectId: string;
+      teacherStaffId: string;
+      roomId: string | null;
+      periodId: string;
+      dayOfWeek: number;
+      effectiveFrom: Date;
+      effectiveTo: Date;
+      createdAt: Date;
+      updatedAt: Date;
+      section: { name: string; schoolClass: { name: string } };
+      subject: { name: string; code: string };
+      teacherStaff: {
+        id: string;
+        firstName: string;
+        lastName: string;
+        designation: string;
+        isActive: boolean;
+        userId: string | null;
+      };
+      room: { name: string } | null;
+      period: { name: string; startMinute: number; endMinute: number };
+    },
+    redactDetails = false,
+  ): TimetableSlotResponseDto {
     return {
       id: row.id,
       schoolId: row.schoolId,
@@ -585,14 +588,20 @@ export class TimetableService {
       subjectName: row.subject.name,
       subjectCode: row.subject.code,
       teacherStaffId: row.teacherStaffId,
-      teacher: {
-        id: row.teacherStaff.id,
-        firstName: row.teacherStaff.firstName,
-        lastName: row.teacherStaff.lastName,
-        designation: row.teacherStaff.designation,
-        isActive: row.teacherStaff.isActive,
-        isLinkedToUser: row.teacherStaff.userId !== null,
-      },
+      teacher: redactDetails
+        ? {
+            id: row.teacherStaff.id,
+            firstName: row.teacherStaff.firstName,
+            lastName: row.teacherStaff.lastName,
+          }
+        : {
+            id: row.teacherStaff.id,
+            firstName: row.teacherStaff.firstName,
+            lastName: row.teacherStaff.lastName,
+            designation: row.teacherStaff.designation,
+            isActive: row.teacherStaff.isActive,
+            isLinkedToUser: row.teacherStaff.userId !== null,
+          },
       roomId: row.roomId,
       roomName: row.room?.name ?? null,
       periodId: row.periodId,
@@ -604,6 +613,135 @@ export class TimetableService {
       effectiveTo: toDateOnlyString(row.effectiveTo),
       createdAt: row.createdAt.toISOString(),
       updatedAt: row.updatedAt.toISOString(),
+    };
+  }
+
+  private async resolveTimetableReadScope(
+    tx: Prisma.TransactionClient,
+    schoolId: string,
+    actorUserId: string,
+    permissions: string[],
+    academicYearId?: string,
+  ): Promise<{
+    mode: "full" | "teacher" | "scoped";
+    redactDetails: boolean;
+    allowedSectionIds: string[];
+    ownStaffId: string | null;
+  }> {
+    const userRoles = await tx.userRole.findMany({
+      where: { schoolId, userId: actorUserId, role: { deletedAt: null } },
+      select: { role: { select: { slug: true } } },
+    });
+    const roleSlugs = userRoles.map((r) => r.role.slug);
+
+    if (roleSlugs.includes("principal") || permissions.includes("timetable.slot.write")) {
+      return {
+        mode: "full",
+        redactDetails: false,
+        allowedSectionIds: [],
+        ownStaffId: null,
+      };
+    }
+
+    if (roleSlugs.includes("teacher")) {
+      const ownStaff = await tx.staffProfile.findFirst({
+        where: { schoolId, userId: actorUserId, deletedAt: null },
+        select: { id: true },
+      });
+      const sections = await tx.section.findMany({
+        where: {
+          schoolId,
+          deletedAt: null,
+          ...(academicYearId ? { academicYearId } : {}),
+          OR: [
+            { classTeacherUserId: actorUserId },
+            {
+              sectionSubjects: {
+                some: { schoolId, deletedAt: null, teacherUserId: actorUserId },
+              },
+            },
+            ...(ownStaff
+              ? [
+                  {
+                    timetableSlots: {
+                      some: { schoolId, deletedAt: null, teacherStaffId: ownStaff.id },
+                    },
+                  },
+                ]
+              : []),
+          ],
+        },
+        select: { id: true },
+      });
+
+      return {
+        mode: "teacher",
+        redactDetails: false,
+        allowedSectionIds: sections.map((s) => s.id),
+        ownStaffId: ownStaff?.id ?? null,
+      };
+    }
+
+    const sectionIdSet = new Set<string>();
+    let matchedScopedRole = false;
+
+    if (roleSlugs.includes("student")) {
+      matchedScopedRole = true;
+      const enrollments = await tx.enrollment.findMany({
+        where: {
+          schoolId,
+          deletedAt: null,
+          status: "active",
+          ...(academicYearId ? { academicYearId } : {}),
+          student: { schoolId, userId: actorUserId, deletedAt: null },
+        },
+        select: { sectionId: true },
+      });
+      for (const e of enrollments) {
+        sectionIdSet.add(e.sectionId);
+      }
+    }
+
+    if (roleSlugs.includes("parent")) {
+      matchedScopedRole = true;
+      const enrollments = await tx.enrollment.findMany({
+        where: {
+          schoolId,
+          deletedAt: null,
+          status: "active",
+          ...(academicYearId ? { academicYearId } : {}),
+          student: {
+            schoolId,
+            deletedAt: null,
+            studentGuardians: {
+              some: {
+                schoolId,
+                deletedAt: null,
+                hasPortalAccess: true,
+                guardian: { schoolId, userId: actorUserId, deletedAt: null },
+              },
+            },
+          },
+        },
+        select: { sectionId: true },
+      });
+      for (const e of enrollments) {
+        sectionIdSet.add(e.sectionId);
+      }
+    }
+
+    if (!matchedScopedRole) {
+      throw new ForbiddenException({
+        code: ErrorCode.FORBIDDEN,
+        message: "Your role is not permitted to view timetable schedules",
+      });
+    }
+
+    return {
+      mode: "scoped",
+      redactDetails: true,
+      allowedSectionIds: [...sectionIdSet],
+      ownStaffId: null,
     };
   }
 
@@ -631,14 +769,58 @@ export class TimetableService {
 
   async listSlots(
     schoolId: string,
+    actorUserId: string,
+    permissions: string[],
     query: ListTimetableSlotsQueryDto,
   ): Promise<TimetableSlotResponseDto[]> {
     const asOfDate = query.asOfDate ? parseDateOnly(query.asOfDate) : undefined;
     return this.prisma.withTenant(schoolId, async (tx) => {
+      const scope = await this.resolveTimetableReadScope(
+        tx,
+        schoolId,
+        actorUserId,
+        permissions,
+        query.academicYearId,
+      );
+
+      if (
+        scope.mode !== "full" &&
+        query.sectionId &&
+        !scope.allowedSectionIds.includes(query.sectionId)
+      ) {
+        throw new ForbiddenException({
+          code: ErrorCode.FORBIDDEN,
+          message: "You do not have access to this section's timetable",
+        });
+      }
+
+      if (scope.mode === "scoped" && scope.allowedSectionIds.length === 0) {
+        return [];
+      }
+
+      if (scope.mode === "teacher" && scope.allowedSectionIds.length === 0 && !scope.ownStaffId) {
+        return [];
+      }
+
+      const scopeWhere: Prisma.TimetableSlotWhereInput =
+        scope.mode === "full"
+          ? {}
+          : scope.mode === "scoped"
+            ? { sectionId: { in: scope.allowedSectionIds } }
+            : {
+                OR: [
+                  ...(scope.allowedSectionIds.length > 0
+                    ? [{ sectionId: { in: scope.allowedSectionIds } }]
+                    : []),
+                  ...(scope.ownStaffId ? [{ teacherStaffId: scope.ownStaffId }] : []),
+                ],
+              };
+
       const rows = await tx.timetableSlot.findMany({
         where: {
           schoolId,
           deletedAt: null,
+          ...scopeWhere,
           ...(query.academicYearId ? { academicYearId: query.academicYearId } : {}),
           ...(query.sectionId ? { sectionId: query.sectionId } : {}),
           ...(query.teacherStaffId ? { teacherStaffId: query.teacherStaffId } : {}),
@@ -653,7 +835,7 @@ export class TimetableService {
         include: this.slotInclude,
         orderBy: [{ dayOfWeek: "asc" }, { period: { sortOrder: "asc" } }, { effectiveFrom: "asc" }],
       });
-      return rows.map((r) => this.mapSlotRow(r));
+      return rows.map((r) => this.mapSlotRow(r, scope.redactDetails));
     });
   }
 
@@ -669,7 +851,7 @@ export class TimetableService {
         const [year, section, subject, teacher, period, room] = await Promise.all([
           tx.academicYear.findFirst({
             where: { id: dto.academicYearId, schoolId, deletedAt: null },
-            select: { id: true },
+            select: { id: true, startDate: true, endDate: true },
           }),
           tx.section.findFirst({
             where: { id: dto.sectionId, schoolId, deletedAt: null },
@@ -730,6 +912,13 @@ export class TimetableService {
 
         const effectiveFrom = parseDateOnly(dto.effectiveFrom);
         const effectiveTo = parseDateOnly(dto.effectiveTo);
+
+        if (effectiveFrom < year.startDate || effectiveTo > year.endDate) {
+          throw new BadRequestException({
+            code: ErrorCode.VALIDATION_ERROR,
+            message: "Slot effective dates must fall within the academic year date range",
+          });
+        }
 
         // Prevent scheduling a teacher into a slot that overlaps their active substitution assignment
         const conflictingSubstitutions = await tx.$queryRaw<Array<{ id: string }>>`
@@ -856,6 +1045,17 @@ export class TimetableService {
           throw new BadRequestException({
             code: ErrorCode.VALIDATION_ERROR,
             message: "effectiveFrom must be on or before effectiveTo",
+          });
+        }
+
+        const year = await tx.academicYear.findFirst({
+          where: { id: existing.academic_year_id, schoolId, deletedAt: null },
+          select: { startDate: true, endDate: true },
+        });
+        if (!year || nextEffectiveFrom < year.startDate || nextEffectiveTo > year.endDate) {
+          throw new BadRequestException({
+            code: ErrorCode.VALIDATION_ERROR,
+            message: "Slot effective dates must fall within the academic year date range",
           });
         }
 
@@ -1201,6 +1401,15 @@ export class TimetableService {
   ): Promise<TeacherLeaveResponseDto> {
     assertUuid(id, "Leave request");
     return this.prisma.withTenant(schoolId, async (tx) => {
+      const existingPre = await tx.teacherLeaveRequest.findFirst({
+        where: { id, schoolId },
+        select: { id: true, staffProfileId: true },
+      });
+      if (!existingPre) throw new NotFoundException("Leave request not found");
+
+      // Same FOR UPDATE staff row lock as createSubstitution to serialize leave approval vs substitution assignment
+      await this.lockStaffRows(tx, schoolId, [existingPre.staffProfileId]);
+
       const existing = await tx.teacherLeaveRequest.findFirst({
         where: { id, schoolId },
         include: { staffProfile: { select: { userId: true, firstName: true, lastName: true } } },
@@ -1220,6 +1429,38 @@ export class TimetableService {
         throw new ConflictException({
           code: ErrorCode.CONFLICT,
           message: `Cannot approve leave request in '${existing.status}' status`,
+        });
+      }
+
+      const conflictingSubstitutions = await tx.timetableSubstitution.findMany({
+        where: {
+          schoolId,
+          substituteStaffId: existing.staffProfileId,
+          status: "assigned",
+          substituteDate: {
+            gte: existing.startDate,
+            lte: existing.endDate,
+          },
+        },
+        select: {
+          id: true,
+          slotId: true,
+          periodId: true,
+          substituteDate: true,
+        },
+        orderBy: { substituteDate: "asc" },
+      });
+      if (conflictingSubstitutions.length > 0) {
+        throw new ConflictException({
+          code: ErrorCode.CONFLICT,
+          message:
+            "Cannot approve leave while staff member is assigned as a substitute during the leave dates",
+          conflictingSubstitutions: conflictingSubstitutions.map((s) => ({
+            id: s.id,
+            slotId: s.slotId,
+            periodId: s.periodId,
+            substituteDate: toDateOnlyString(s.substituteDate),
+          })),
         });
       }
 
@@ -1443,27 +1684,30 @@ export class TimetableService {
     substituteStaff: { select: { firstName: true, lastName: true } },
   } as const;
 
-  private mapSubstitutionRow(row: {
-    id: string;
-    schoolId: string;
-    slotId: string;
-    periodId: string;
-    substituteDate: Date;
-    substituteStaffId: string;
-    leaveRequestId: string | null;
-    assignedByUserId: string;
-    status: string;
-    notes: string | null;
-    createdAt: Date;
-    updatedAt: Date;
-    period: { name: string };
-    slot: {
-      sectionId: string;
-      section: { name: string };
-      subject: { name: string };
-    };
-    substituteStaff: { firstName: string; lastName: string };
-  }): TimetableSubstitutionResponseDto {
+  private mapSubstitutionRow(
+    row: {
+      id: string;
+      schoolId: string;
+      slotId: string;
+      periodId: string;
+      substituteDate: Date;
+      substituteStaffId: string;
+      leaveRequestId: string | null;
+      assignedByUserId: string;
+      status: string;
+      notes: string | null;
+      createdAt: Date;
+      updatedAt: Date;
+      period: { name: string };
+      slot: {
+        sectionId: string;
+        section: { name: string };
+        subject: { name: string };
+      };
+      substituteStaff: { firstName: string; lastName: string };
+    },
+    redactDetails = false,
+  ): TimetableSubstitutionResponseDto {
     return {
       id: row.id,
       schoolId: row.schoolId,
@@ -1474,13 +1718,13 @@ export class TimetableService {
       sectionName: row.slot.section.name,
       subjectName: row.slot.subject.name,
       substituteDate: toDateOnlyString(row.substituteDate),
-      substituteStaffId: row.substituteStaffId,
+      ...(redactDetails ? {} : { substituteStaffId: row.substituteStaffId }),
       substituteStaffName:
         `${row.substituteStaff.firstName} ${row.substituteStaff.lastName}`.trim(),
-      leaveRequestId: row.leaveRequestId,
-      assignedByUserId: row.assignedByUserId,
+      leaveRequestId: redactDetails ? null : row.leaveRequestId,
+      assignedByUserId: redactDetails ? null : row.assignedByUserId,
       status: row.status as TimetableSubstitutionResponseDto["status"],
-      notes: row.notes,
+      notes: redactDetails ? null : row.notes,
       createdAt: row.createdAt.toISOString(),
       updatedAt: row.updatedAt.toISOString(),
     };
@@ -1488,12 +1732,43 @@ export class TimetableService {
 
   async listSubstitutions(
     schoolId: string,
+    actorUserId: string,
+    permissions: string[],
     query: ListSubstitutionsQueryDto,
   ): Promise<TimetableSubstitutionResponseDto[]> {
     return this.prisma.withTenant(schoolId, async (tx) => {
+      const scope = await this.resolveTimetableReadScope(tx, schoolId, actorUserId, permissions);
+
+      if (scope.mode === "scoped" && scope.allowedSectionIds.length === 0) {
+        return [];
+      }
+      if (scope.mode === "teacher" && scope.allowedSectionIds.length === 0 && !scope.ownStaffId) {
+        return [];
+      }
+
+      const scopeWhere: Prisma.TimetableSubstitutionWhereInput =
+        scope.mode === "full"
+          ? {}
+          : scope.mode === "scoped"
+            ? { slot: { sectionId: { in: scope.allowedSectionIds } } }
+            : {
+                OR: [
+                  ...(scope.allowedSectionIds.length > 0
+                    ? [{ slot: { sectionId: { in: scope.allowedSectionIds } } }]
+                    : []),
+                  ...(scope.ownStaffId
+                    ? [
+                        { substituteStaffId: scope.ownStaffId },
+                        { slot: { teacherStaffId: scope.ownStaffId } },
+                      ]
+                    : []),
+                ],
+              };
+
       const rows = await tx.timetableSubstitution.findMany({
         where: {
           schoolId,
+          ...scopeWhere,
           ...(query.date ? { substituteDate: parseDateOnly(query.date) } : {}),
           ...(query.fromDate || query.toDate
             ? {
@@ -1511,7 +1786,7 @@ export class TimetableService {
         include: this.substitutionInclude,
         orderBy: [{ substituteDate: "desc" }, { createdAt: "desc" }],
       });
-      return rows.map((r) => this.mapSubstitutionRow(r));
+      return rows.map((r) => this.mapSubstitutionRow(r, scope.redactDetails));
     });
   }
 

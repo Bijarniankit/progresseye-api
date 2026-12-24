@@ -15,7 +15,7 @@
 1. **Staff Profile Linking**:
    - `timetable_slots`, `teacher_leave_requests`, and `timetable_substitutions` reference `staff_profiles(school_id, id)` instead of `users(school_id, id)`.
    - `school_invites` carries an optional `staff_profile_id` with composite FK `(school_id, staff_profile_id) -> staff_profiles(school_id, id)`.
-   - `SessionRepository.consumeInviteAndCreateUser` links `staff_profiles.user_id = user.id` using `staffProfileId` when present, or an unambiguous case-insensitive `(school_id, first_name, last_name)` match where `user_id IS NULL`.
+   - `SessionRepository.consumeInviteAndCreateUser` links `staff_profiles.user_id = user.id` **only** when `staffProfileId` was explicitly set on the invite by the inviter (the joiner's name input never selects a profile). If the target `staff_profiles` row is deleted or already linked at join time, the join transaction fails with `409 CONFLICT`.
 
 2. **Database Exclusion Constraints (`btree_gist`)**:
    - `timetable_periods` enforces non-overlapping `[start_minute, end_minute)` intervals per `(school_id, academic_year_id)` where `deleted_at IS NULL`.

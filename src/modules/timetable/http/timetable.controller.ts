@@ -195,7 +195,11 @@ export class TimetableController {
     @Req() req: AuthenticatedRequest,
     @Query(new ZodValidationPipe(ListTimetableSlotsQuerySchema)) query: ListTimetableSlotsQueryDto,
   ): Promise<TimetableSlotResponseDto[]> {
-    return this.timetableService.listSlots(req.user.schoolId, query);
+    const perms = await this.roleService.getEffectivePermissions(
+      req.user.schoolId,
+      req.user.userId,
+    );
+    return this.timetableService.listSlots(req.user.schoolId, req.user.userId, perms, query);
   }
 
   @Post("slots")
@@ -344,7 +348,16 @@ export class TimetableController {
     @Req() req: AuthenticatedRequest,
     @Query(new ZodValidationPipe(ListSubstitutionsQuerySchema)) query: ListSubstitutionsQueryDto,
   ): Promise<TimetableSubstitutionResponseDto[]> {
-    return this.timetableService.listSubstitutions(req.user.schoolId, query);
+    const perms = await this.roleService.getEffectivePermissions(
+      req.user.schoolId,
+      req.user.userId,
+    );
+    return this.timetableService.listSubstitutions(
+      req.user.schoolId,
+      req.user.userId,
+      perms,
+      query,
+    );
   }
 
   @Post("substitutions")

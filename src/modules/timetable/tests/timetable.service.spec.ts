@@ -24,6 +24,7 @@ function makePrismaMock(overrides: Record<string, any> = {}) {
     teacherLeaveRequest: { findFirst: jest.fn(), create: jest.fn(), update: jest.fn() },
     timetableSubstitution: {
       findFirst: jest.fn(),
+      findMany: jest.fn().mockResolvedValue([]),
       create: jest.fn(),
       update: jest.fn(),
       updateMany: jest.fn().mockResolvedValue({ count: 0 }),

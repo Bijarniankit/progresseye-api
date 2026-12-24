@@ -8983,10 +8983,7 @@
             "required": [
               "id",
               "firstName",
-              "lastName",
-              "designation",
-              "isActive",
-              "isLinkedToUser"
+              "lastName"
             ],
             "x-nestjs_zod-uses-3-point-1-syntax": true,
             "x-nestjs_zod-self-required": true
@@ -9441,10 +9438,18 @@
             "x-nestjs_zod-empty-type": true
           },
           "assignedByUserId": {
-            "type": "string",
-            "format": "uuid",
-            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
-            "x-nestjs_zod-uses-3-point-1-syntax": true
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "x-nestjs_zod-uses-3-point-1-syntax": true,
+            "x-nestjs_zod-empty-type": true
           },
           "status": {
             "type": "string",
@@ -9481,7 +9486,6 @@
           "sectionName",
           "subjectName",
           "substituteDate",
-          "substituteStaffId",
           "substituteStaffName",
           "leaveRequestId",
           "assignedByUserId",

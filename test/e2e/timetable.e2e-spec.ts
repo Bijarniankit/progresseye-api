@@ -26,12 +26,16 @@ describe("Phase 16a: Timetable, Leave & Substitutions E2E Suite", () => {
 
   const principalAId = uuidv7();
   const teacherA1Id = uuidv7();
+  const studentAId = uuidv7();
+  const parentAId = uuidv7();
+  const customReaderAId = uuidv7();
   const principalBId = uuidv7();
 
   const principalAStaffId = uuidv7();
   const teacherA1StaffId = uuidv7();
   const importedSubStaffId = uuidv7();
   const freeSubStaffId = uuidv7();
+  const unlinkedColleagueStaffId = uuidv7();
 
   const yearAId = uuidv7();
   const classAId = uuidv7();
@@ -42,6 +46,9 @@ describe("Phase 16a: Timetable, Leave & Substitutions E2E Suite", () => {
 
   let principalAToken: string;
   let teacherA1Token: string;
+  let studentAToken: string;
+  let parentAToken: string;
+  let customReaderAToken: string;
   let principalBToken: string;
   let teacherRoleAId: string;
 
@@ -102,6 +109,23 @@ describe("Phase 16a: Timetable, Leave & Substitutions E2E Suite", () => {
       const roleBySlug = new Map(roles.map((r) => [r.slug, r.id]));
       teacherRoleAId = roleBySlug.get("teacher")!;
 
+      const customReadRoleId = uuidv7();
+      const slotReadPerm = await tx.permission.findUniqueOrThrow({
+        where: { code: "timetable.slot.read" },
+      });
+      await tx.role.create({
+        data: {
+          id: customReadRoleId,
+          schoolId: schoolAId,
+          name: "Timetable Observer",
+          slug: `tt_observer_${schoolAId.slice(0, 6)}`,
+          isSystem: false,
+        },
+      });
+      await tx.rolePermission.create({
+        data: { schoolId: schoolAId, roleId: customReadRoleId, permissionId: slotReadPerm.id },
+      });
+
       await tx.user.createMany({
         data: [
           {
@@ -126,6 +150,39 @@ describe("Phase 16a: Timetable, Leave & Substitutions E2E Suite", () => {
             isTwoFactorEnabled: false,
             emailVerifiedAt: new Date(),
           },
+          {
+            id: studentAId,
+            schoolId: schoolAId,
+            email: `student-tt-${schoolAId.slice(0, 6)}@example.com`,
+            firstName: "Kabir",
+            lastName: "Sharma",
+            passwordHash,
+            isActive: true,
+            isTwoFactorEnabled: false,
+            emailVerifiedAt: new Date(),
+          },
+          {
+            id: parentAId,
+            schoolId: schoolAId,
+            email: `parent-tt-${schoolAId.slice(0, 6)}@example.com`,
+            firstName: "Neha",
+            lastName: "Sharma",
+            passwordHash,
+            isActive: true,
+            isTwoFactorEnabled: false,
+            emailVerifiedAt: new Date(),
+          },
+          {
+            id: customReaderAId,
+            schoolId: schoolAId,
+            email: `observer-tt-${schoolAId.slice(0, 6)}@example.com`,
+            firstName: "Custom",
+            lastName: "Observer",
+            passwordHash,
+            isActive: true,
+            isTwoFactorEnabled: false,
+            emailVerifiedAt: new Date(),
+          },
         ],
       });
 
@@ -133,6 +190,9 @@ describe("Phase 16a: Timetable, Leave & Substitutions E2E Suite", () => {
         data: [
           { schoolId: schoolAId, userId: principalAId, roleId: roleBySlug.get("principal")! },
           { schoolId: schoolAId, userId: teacherA1Id, roleId: teacherRoleAId },
+          { schoolId: schoolAId, userId: studentAId, roleId: roleBySlug.get("student")! },
+          { schoolId: schoolAId, userId: parentAId, roleId: roleBySlug.get("parent")! },
+          { schoolId: schoolAId, userId: customReaderAId, roleId: customReadRoleId },
         ],
       });
 
@@ -172,6 +232,15 @@ describe("Phase 16a: Timetable, Leave & Substitutions E2E Suite", () => {
             firstName: "Meera",
             lastName: "Nair",
             designation: "Substitute Teacher",
+            isActive: true,
+          },
+          {
+            id: unlinkedColleagueStaffId,
+            schoolId: schoolAId,
+            userId: null,
+            firstName: "Vikram",
+            lastName: "Joshi",
+            designation: "Lab Assistant",
             isActive: true,
           },
         ],
@@ -214,6 +283,50 @@ describe("Phase 16a: Timetable, Leave & Substitutions E2E Suite", () => {
           { id: subjectA2Id, schoolId: schoolAId, name: "Physics", code: "PHY-8" },
         ],
       });
+
+      const studentRecId = uuidv7();
+      const guardianRecId = uuidv7();
+      await tx.student.create({
+        data: {
+          id: studentRecId,
+          schoolId: schoolAId,
+          userId: studentAId,
+          admissionNumber: "2026/0001",
+          firstName: "Kabir",
+          lastName: "Sharma",
+          dateOfBirth: new Date("2013-05-10T00:00:00.000Z"),
+          gender: "male",
+          status: "active",
+        },
+      });
+      await tx.enrollment.create({
+        data: {
+          schoolId: schoolAId,
+          studentId: studentRecId,
+          academicYearId: yearAId,
+          sectionId: sectionA1Id,
+          status: "active",
+        },
+      });
+      await tx.guardian.create({
+        data: {
+          id: guardianRecId,
+          schoolId: schoolAId,
+          userId: parentAId,
+          firstName: "Neha",
+          lastName: "Sharma",
+          phone: "+919876543210",
+        },
+      });
+      await tx.studentGuardian.create({
+        data: {
+          schoolId: schoolAId,
+          studentId: studentRecId,
+          guardianId: guardianRecId,
+          relationship: "mother",
+          hasPortalAccess: true,
+        },
+      });
     });
 
     await prisma.withTenant(schoolBId, async (tx) => {
@@ -248,6 +361,9 @@ describe("Phase 16a: Timetable, Leave & Substitutions E2E Suite", () => {
 
     principalAToken = await sign(principalAId, schoolAId);
     teacherA1Token = await sign(teacherA1Id, schoolAId);
+    studentAToken = await sign(studentAId, schoolAId);
+    parentAToken = await sign(parentAId, schoolAId);
+    customReaderAToken = await sign(customReaderAId, schoolAId);
     principalBToken = await sign(principalBId, schoolBId);
   });
 
@@ -327,6 +443,28 @@ describe("Phase 16a: Timetable, Leave & Substitutions E2E Suite", () => {
 
     expect(slotRes.body.teacher.isLinkedToUser).toBe(false);
     expect(slotRes.body.teacher.email).toBeUndefined();
+
+    // Slot effective dates outside academic year (2026-04-01..2027-03-31) must be rejected on create and update
+    await request(app.getHttpServer())
+      .post("/api/v1/timetable/slots")
+      .set("Authorization", `Bearer ${principalAToken}`)
+      .send({
+        academicYearId: yearAId,
+        sectionId: sectionA1Id,
+        subjectId: subjectA1Id,
+        teacherStaffId: importedSubStaffId,
+        periodId: p1Res.body.id,
+        dayOfWeek: 4,
+        effectiveFrom: "2026-03-15",
+        effectiveTo: "2026-09-30",
+      })
+      .expect(400);
+
+    await request(app.getHttpServer())
+      .put(`/api/v1/timetable/slots/${slotRes.body.id}`)
+      .set("Authorization", `Bearer ${principalAToken}`)
+      .send({ effectiveTo: "2027-04-15" })
+      .expect(400);
 
     // Deleting period or room in use returns 409 STRUCTURE_IN_USE
     const delPeriod = await request(app.getHttpServer())
@@ -441,10 +579,39 @@ describe("Phase 16a: Timetable, Leave & Substitutions E2E Suite", () => {
 
     const slotsRes = await request(app.getHttpServer())
       .get(`/api/v1/timetable/slots?teacherStaffId=${importedSubStaffId}`)
-      .set("Authorization", `Bearer ${teacherA1Token}`)
+      .set("Authorization", `Bearer ${principalAToken}`)
       .expect(200);
     expect(slotsRes.body.length).toBeGreaterThan(0);
     expect(slotsRes.body[0].teacher.isLinkedToUser).toBe(true);
+
+    // Invite WITHOUT staffProfileId, joined with a colleague's name ("Vikram Joshi"), must link NOTHING
+    const unlinkedEmail = `spoof.colleague.${schoolAId.slice(0, 6)}@example.com`;
+    await request(app.getHttpServer())
+      .post("/api/v1/identity/invites")
+      .set("Authorization", `Bearer ${principalAToken}`)
+      .send({
+        roleId: teacherRoleAId,
+        email: unlinkedEmail,
+      })
+      .expect(201);
+
+    const unlinkedCaptured = capturedInviteTokens.find((t) => t.email === unlinkedEmail);
+    expect(unlinkedCaptured).toBeDefined();
+
+    await request(app.getHttpServer())
+      .post("/api/v1/auth/invites/join")
+      .send({
+        token: unlinkedCaptured!.token,
+        password: "StrongInvitePass!2026",
+        firstName: "Vikram",
+        lastName: "Joshi",
+      })
+      .expect(200);
+
+    const colleagueProfile = await prisma.withTenant(schoolAId, (tx) =>
+      tx.staffProfile.findUniqueOrThrow({ where: { id: unlinkedColleagueStaffId } }),
+    );
+    expect(colleagueProfile.userId).toBeNull();
   });
 
   it("enforces leave RBAC, self-approval block, overlap, substitution concurrency, slot-edit guard, and leave revoke cascade", async () => {
@@ -604,6 +771,126 @@ describe("Phase 16a: Timetable, Leave & Substitutions E2E Suite", () => {
       .expect(200);
     expect(subsAfterRevoke.body).toHaveLength(1);
     expect(subsAfterRevoke.body[0].status).toBe("cancelled");
+
+    // Concurrent approveLeave (for freeSubStaffId) vs createSubstitution (assigning freeSubStaffId on 2026-09-02 Wednesday)
+    const freeStaffLeave = await request(app.getHttpServer())
+      .post("/api/v1/timetable/leaves")
+      .set("Authorization", `Bearer ${principalAToken}`)
+      .send({
+        staffProfileId: freeSubStaffId,
+        startDate: "2026-09-02",
+        endDate: "2026-09-02",
+        reason: "Personal leave",
+      })
+      .expect(201);
+
+    const [approveRes, assignRes] = await Promise.all([
+      request(app.getHttpServer())
+        .post(`/api/v1/timetable/leaves/${freeStaffLeave.body.id}/approve`)
+        .set("Authorization", `Bearer ${principalAToken}`)
+        .send({}),
+      request(app.getHttpServer())
+        .post("/api/v1/timetable/substitutions")
+        .set("Authorization", `Bearer ${principalAToken}`)
+        .send({
+          slotId: wedSlot.body.id,
+          substituteDate: "2026-09-02",
+          substituteStaffId: freeSubStaffId,
+          notes: "Confidential admin note",
+        }),
+    ]);
+    // At most one succeeds; the loser gets 409 CONFLICT
+    expect([approveRes.status, assignRes.status].sort()).toMatchObject(
+      approveRes.status === 200 ? [200, 409] : [201, 409],
+    );
+    if (approveRes.status === 409) {
+      expect(approveRes.body.code).toBe("CONFLICT");
+      expect(approveRes.body.conflictingSubstitutions).toHaveLength(1);
+    }
+
+    // Role-scoped timetable reads & redaction (student, parent, teacher, deny-by-default custom role)
+    // Ensure a substitution exists in sectionA1Id on 2026-09-09 (Wednesday) for redaction test
+    if (assignRes.status !== 201) {
+      await request(app.getHttpServer())
+        .post("/api/v1/timetable/substitutions")
+        .set("Authorization", `Bearer ${principalAToken}`)
+        .send({
+          slotId: wedSlot.body.id,
+          substituteDate: "2026-09-09",
+          substituteStaffId: freeSubStaffId,
+          notes: "Confidential admin note",
+        })
+        .expect(201);
+    }
+
+    // Student sees only sectionA1Id, gets 403 on sectionA2Id, and receives redacted fields
+    const studentSlots = await request(app.getHttpServer())
+      .get("/api/v1/timetable/slots")
+      .set("Authorization", `Bearer ${studentAToken}`)
+      .expect(200);
+    expect(studentSlots.body.length).toBeGreaterThan(0);
+    expect(studentSlots.body.every((s: any) => s.sectionId === sectionA1Id)).toBe(true);
+    expect(studentSlots.body[0].teacher.designation).toBeUndefined();
+    expect(studentSlots.body[0].teacher.isLinkedToUser).toBeUndefined();
+
+    await request(app.getHttpServer())
+      .get(`/api/v1/timetable/slots?sectionId=${sectionA2Id}`)
+      .set("Authorization", `Bearer ${studentAToken}`)
+      .expect(403);
+
+    const studentSubs = await request(app.getHttpServer())
+      .get("/api/v1/timetable/substitutions")
+      .set("Authorization", `Bearer ${studentAToken}`)
+      .expect(200);
+    expect(studentSubs.body.length).toBeGreaterThan(0);
+    expect(studentSubs.body.every((s: any) => s.sectionId === sectionA1Id)).toBe(true);
+    expect(studentSubs.body[0].notes).toBeNull();
+    expect(studentSubs.body[0].leaveRequestId).toBeNull();
+    expect(studentSubs.body[0].assignedByUserId).toBeNull();
+    expect(studentSubs.body[0].substituteStaffId).toBeUndefined();
+
+    // Parent sees only linked child's sectionA1Id, gets 403 on sectionA2Id, and receives redacted fields
+    const parentSlots = await request(app.getHttpServer())
+      .get("/api/v1/timetable/slots")
+      .set("Authorization", `Bearer ${parentAToken}`)
+      .expect(200);
+    expect(parentSlots.body.every((s: any) => s.sectionId === sectionA1Id)).toBe(true);
+    expect(parentSlots.body[0].teacher.designation).toBeUndefined();
+
+    await request(app.getHttpServer())
+      .get(`/api/v1/timetable/slots?sectionId=${sectionA2Id}`)
+      .set("Authorization", `Bearer ${parentAToken}`)
+      .expect(403);
+
+    const parentSubs = await request(app.getHttpServer())
+      .get("/api/v1/timetable/substitutions")
+      .set("Authorization", `Bearer ${parentAToken}`)
+      .expect(200);
+    expect(parentSubs.body.every((s: any) => s.sectionId === sectionA1Id)).toBe(true);
+    expect(parentSubs.body[0].notes).toBeNull();
+    expect(parentSubs.body[0].leaveRequestId).toBeNull();
+
+    // Teacher sees taught sectionA1Id, gets 403 on untaught sectionA2Id
+    const teacherSlots = await request(app.getHttpServer())
+      .get("/api/v1/timetable/slots")
+      .set("Authorization", `Bearer ${teacherA1Token}`)
+      .expect(200);
+    expect(teacherSlots.body.every((s: any) => s.sectionId === sectionA1Id)).toBe(true);
+
+    await request(app.getHttpServer())
+      .get(`/api/v1/timetable/slots?sectionId=${sectionA2Id}`)
+      .set("Authorization", `Bearer ${teacherA1Token}`)
+      .expect(403);
+
+    // Other custom role with timetable.slot.read is denied by default (403)
+    await request(app.getHttpServer())
+      .get("/api/v1/timetable/slots")
+      .set("Authorization", `Bearer ${customReaderAToken}`)
+      .expect(403);
+    await request(app.getHttpServer())
+      .get("/api/v1/timetable/substitutions")
+      .set("Authorization", `Bearer ${customReaderAToken}`)
+      .expect(403);
   });
 
   it("grants new timetable permissions to existing schools via RoleService.seedBuiltInRolesForSchool", async () => {

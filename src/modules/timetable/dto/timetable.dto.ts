@@ -161,9 +161,9 @@ export const TimetableStaffSummarySchema = z.object({
   id: z.string().uuid(),
   firstName: z.string(),
   lastName: z.string(),
-  designation: z.string(),
-  isActive: z.boolean(),
-  isLinkedToUser: z.boolean(),
+  designation: z.string().optional(),
+  isActive: z.boolean().optional(),
+  isLinkedToUser: z.boolean().optional(),
 });
 export class TimetableStaffSummaryDto extends createZodDto(TimetableStaffSummarySchema) {}
 
@@ -277,10 +277,10 @@ export const TimetableSubstitutionResponseSchema = z.object({
   sectionName: z.string(),
   subjectName: z.string(),
   substituteDate: z.string(),
-  substituteStaffId: z.string().uuid(),
+  substituteStaffId: z.string().uuid().optional(),
   substituteStaffName: z.string(),
   leaveRequestId: z.string().uuid().nullable(),
-  assignedByUserId: z.string().uuid(),
+  assignedByUserId: z.string().uuid().nullable(),
   status: SubstitutionStatusEnum,
   notes: z.string().nullable(),
   createdAt: z.string(),
