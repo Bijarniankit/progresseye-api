@@ -25,6 +25,7 @@ describe("Phase 16a: Timetable, Leave & Substitutions E2E Suite", () => {
   const schoolBId = uuidv7();
 
   const principalAId = uuidv7();
+  const principalA2Id = uuidv7();
   const teacherA1Id = uuidv7();
   const studentAId = uuidv7();
   const parentAId = uuidv7();
@@ -45,6 +46,7 @@ describe("Phase 16a: Timetable, Leave & Substitutions E2E Suite", () => {
   const subjectA2Id = uuidv7();
 
   let principalAToken: string;
+  let principalA2Token: string;
   let teacherA1Token: string;
   let studentAToken: string;
   let parentAToken: string;
@@ -140,6 +142,17 @@ describe("Phase 16a: Timetable, Leave & Substitutions E2E Suite", () => {
             emailVerifiedAt: new Date(),
           },
           {
+            id: principalA2Id,
+            schoolId: schoolAId,
+            email: `principal2-tt-${schoolAId.slice(0, 6)}@example.com`,
+            firstName: "Vice",
+            lastName: "Principal",
+            passwordHash,
+            isActive: true,
+            isTwoFactorEnabled: true,
+            emailVerifiedAt: new Date(),
+          },
+          {
             id: teacherA1Id,
             schoolId: schoolAId,
             email: `teacher1-tt-${schoolAId.slice(0, 6)}@example.com`,
@@ -189,6 +202,7 @@ describe("Phase 16a: Timetable, Leave & Substitutions E2E Suite", () => {
       await tx.userRole.createMany({
         data: [
           { schoolId: schoolAId, userId: principalAId, roleId: roleBySlug.get("principal")! },
+          { schoolId: schoolAId, userId: principalA2Id, roleId: roleBySlug.get("principal")! },
           { schoolId: schoolAId, userId: teacherA1Id, roleId: teacherRoleAId },
           { schoolId: schoolAId, userId: studentAId, roleId: roleBySlug.get("student")! },
           { schoolId: schoolAId, userId: parentAId, roleId: roleBySlug.get("parent")! },
@@ -360,6 +374,7 @@ describe("Phase 16a: Timetable, Leave & Substitutions E2E Suite", () => {
     };
 
     principalAToken = await sign(principalAId, schoolAId);
+    principalA2Token = await sign(principalA2Id, schoolAId);
     teacherA1Token = await sign(teacherA1Id, schoolAId);
     studentAToken = await sign(studentAId, schoolAId);
     parentAToken = await sign(parentAId, schoolAId);
@@ -787,7 +802,7 @@ describe("Phase 16a: Timetable, Leave & Substitutions E2E Suite", () => {
     const [approveRes, assignRes] = await Promise.all([
       request(app.getHttpServer())
         .post(`/api/v1/timetable/leaves/${freeStaffLeave.body.id}/approve`)
-        .set("Authorization", `Bearer ${principalAToken}`)
+        .set("Authorization", `Bearer ${principalA2Token}`)
         .send({}),
       request(app.getHttpServer())
         .post("/api/v1/timetable/substitutions")
