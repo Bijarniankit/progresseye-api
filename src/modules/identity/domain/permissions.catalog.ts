@@ -181,6 +181,11 @@ export const PERMISSIONS_CATALOG: PermissionDefinition[] = [
     module: "attendance",
     description: "Mark and update attendance records",
   },
+  {
+    code: "attendance.override.manage",
+    module: "attendance",
+    description: "Edit past attendance with reason, configure attendance mode, and manage devices",
+  },
 
   // --- Assessment / Examination Module ---
   {
@@ -389,6 +394,7 @@ export const TENANT_BUILT_IN_ROLES: BuiltInRoleDefinition[] = [
       "people.staff.write",
       "attendance.record.read",
       "attendance.record.write",
+      "attendance.override.manage",
       "assessment.exam.read",
       "assessment.exam.write",
       "assessment.grade.manage",

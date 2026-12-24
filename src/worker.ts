@@ -3,6 +3,12 @@ import { AppConfigService } from "./config/config.service";
 import { validateEnv } from "./config/env.schema";
 import { PrismaService } from "./infra/prisma/prisma.service";
 import { S3StorageService } from "./infra/storage/s3-storage.service";
+import {
+  ATTENDANCE_MAINTENANCE_QUEUE,
+  createAttendanceMaintenanceWorker,
+  ENSURE_PARTITIONS_JOB,
+  PROCESS_OUTBOX_JOB,
+} from "./modules/attendance/infra/attendance-maintenance.processor";
 import { ImportsService } from "./modules/imports/application/imports.service";
 import {
   createImportWorker,
@@ -34,6 +40,7 @@ async function bootstrapWorker() {
   const importsService = new ImportsService(prisma, storage, importQueueService, configService);
   const photoWorker = createPhotoWorker(redisHost, redisPort, prisma, storage);
   const importWorker = createImportWorker(redisHost, redisPort, importsService, prisma, storage);
+  const attendanceWorker = createAttendanceMaintenanceWorker(redisHost, redisPort, prisma);
 
   const cleanupQueue = new Queue(PEOPLE_PHOTO_QUEUE, {
     connection: { host: redisHost, port: redisPort, maxRetriesPerRequest: null },
@@ -58,12 +65,28 @@ async function bootstrapWorker() {
     { name: IMPORT_STUCK_SWEEP_JOB, data: {} },
   );
 
+  const attendanceSchedulerQueue = new Queue(ATTENDANCE_MAINTENANCE_QUEUE, {
+    connection: { host: redisHost, port: redisPort, maxRetriesPerRequest: null },
+  });
+  await attendanceSchedulerQueue.upsertJobScheduler(
+    "ensure-attendance-partitions-daily",
+    { every: 24 * 60 * 60 * 1000 },
+    { name: ENSURE_PARTITIONS_JOB, data: {} },
+  );
+  await attendanceSchedulerQueue.upsertJobScheduler(
+    "process-attendance-outbox-30s",
+    { every: 30 * 1000 },
+    { name: PROCESS_OUTBOX_JOB, data: {} },
+  );
+
   const shutdown = async (signal: string) => {
     console.log(`[ProgressEye Worker] Received ${signal}, shutting down gracefully...`);
     await photoWorker.close();
     await importWorker.close();
+    await attendanceWorker.close();
     await cleanupQueue.close();
     await importSchedulerQueue.close();
+    await attendanceSchedulerQueue.close();
     await importQueueService.onModuleDestroy();
     await prisma.$disconnect();
     process.exit(0);

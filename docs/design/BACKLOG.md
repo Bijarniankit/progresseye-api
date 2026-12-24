@@ -281,6 +281,11 @@ Deferred maintenance chores and dependency upgrades scheduled for execution at t
 - **Checklist Item**:
   - Add an explicit opt-in bulk staff-invite / teacher-login provisioning flow (throttled and audited) so imported teachers can receive onboarding invites in bulk.
 
+### 51. Link Existing User Account to an Imported Staff Profile
+- **Context**: In Phase 16a, imported `staff_profiles` rows are linked to `users` only when the staff invitation carries `staffProfileId` (name-based linking was removed). There is currently no endpoint or UI action to link an existing active `users` account to an unlinked `staff_profiles` row after onboarding.
+- **Checklist Item**:
+  - Add an audited admin endpoint (and UI control) to associate an existing unlinked `staff_profiles` record with an existing `users` account in the same school, checking that neither side is already linked.
+
 
 
 

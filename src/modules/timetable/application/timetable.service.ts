@@ -622,10 +622,13 @@ export class TimetableService {
     actorUserId: string,
     permissions: string[],
     academicYearId?: string,
+    asOfDate?: string,
   ): Promise<{
     mode: "full" | "teacher" | "scoped";
     redactDetails: boolean;
     allowedSectionIds: string[];
+    subSectionIds: string[];
+    subTargetDateStr: string | null;
     ownStaffId: string | null;
   }> {
     const userRoles = await tx.userRole.findMany({
@@ -639,6 +642,8 @@ export class TimetableService {
         mode: "full",
         redactDetails: false,
         allowedSectionIds: [],
+        subSectionIds: [],
+        subTargetDateStr: null,
         ownStaffId: null,
       };
     }
@@ -674,10 +679,27 @@ export class TimetableService {
         select: { id: true },
       });
 
+      const subTargetDateStr = asOfDate ?? new Date().toISOString().slice(0, 10);
+      let subSectionIds: string[] = [];
+      if (ownStaff) {
+        const subs = await tx.timetableSubstitution.findMany({
+          where: {
+            schoolId,
+            substituteStaffId: ownStaff.id,
+            status: "assigned",
+            substituteDate: parseDateOnly(subTargetDateStr),
+          },
+          select: { slot: { select: { sectionId: true } } },
+        });
+        subSectionIds = [...new Set(subs.map((s) => s.slot.sectionId))];
+      }
+
       return {
         mode: "teacher",
         redactDetails: false,
         allowedSectionIds: sections.map((s) => s.id),
+        subSectionIds,
+        subTargetDateStr,
         ownStaffId: ownStaff?.id ?? null,
       };
     }
@@ -741,6 +763,8 @@ export class TimetableService {
       mode: "scoped",
       redactDetails: true,
       allowedSectionIds: [...sectionIdSet],
+      subSectionIds: [],
+      subTargetDateStr: null,
       ownStaffId: null,
     };
   }
@@ -781,12 +805,20 @@ export class TimetableService {
         actorUserId,
         permissions,
         query.academicYearId,
+        query.asOfDate,
       );
+
+      const teacherAllAllowedSections = new Set([
+        ...scope.allowedSectionIds,
+        ...scope.subSectionIds,
+      ]);
 
       if (
         scope.mode !== "full" &&
         query.sectionId &&
-        !scope.allowedSectionIds.includes(query.sectionId)
+        !(scope.mode === "teacher"
+          ? teacherAllAllowedSections.has(query.sectionId)
+          : scope.allowedSectionIds.includes(query.sectionId))
       ) {
         throw new ForbiddenException({
           code: ErrorCode.FORBIDDEN,
@@ -798,10 +830,16 @@ export class TimetableService {
         return [];
       }
 
-      if (scope.mode === "teacher" && scope.allowedSectionIds.length === 0 && !scope.ownStaffId) {
+      if (
+        scope.mode === "teacher" &&
+        scope.allowedSectionIds.length === 0 &&
+        scope.subSectionIds.length === 0 &&
+        !scope.ownStaffId
+      ) {
         return [];
       }
 
+      const subDateObj = scope.subTargetDateStr ? parseDateOnly(scope.subTargetDateStr) : undefined;
       const scopeWhere: Prisma.TimetableSlotWhereInput =
         scope.mode === "full"
           ? {}
@@ -811,6 +849,16 @@ export class TimetableService {
                 OR: [
                   ...(scope.allowedSectionIds.length > 0
                     ? [{ sectionId: { in: scope.allowedSectionIds } }]
+                    : []),
+                  ...(scope.subSectionIds.length > 0 && subDateObj && scope.subTargetDateStr
+                    ? [
+                        {
+                          sectionId: { in: scope.subSectionIds },
+                          effectiveFrom: { lte: subDateObj },
+                          effectiveTo: { gte: subDateObj },
+                          dayOfWeek: getIsoDayOfWeek(scope.subTargetDateStr),
+                        },
+                      ]
                     : []),
                   ...(scope.ownStaffId ? [{ teacherStaffId: scope.ownStaffId }] : []),
                 ],
@@ -1737,12 +1785,24 @@ export class TimetableService {
     query: ListSubstitutionsQueryDto,
   ): Promise<TimetableSubstitutionResponseDto[]> {
     return this.prisma.withTenant(schoolId, async (tx) => {
-      const scope = await this.resolveTimetableReadScope(tx, schoolId, actorUserId, permissions);
+      const scope = await this.resolveTimetableReadScope(
+        tx,
+        schoolId,
+        actorUserId,
+        permissions,
+        undefined,
+        query.date,
+      );
 
       if (scope.mode === "scoped" && scope.allowedSectionIds.length === 0) {
         return [];
       }
-      if (scope.mode === "teacher" && scope.allowedSectionIds.length === 0 && !scope.ownStaffId) {
+      if (
+        scope.mode === "teacher" &&
+        scope.allowedSectionIds.length === 0 &&
+        scope.subSectionIds.length === 0 &&
+        !scope.ownStaffId
+      ) {
         return [];
       }
 
@@ -1755,6 +1815,14 @@ export class TimetableService {
                 OR: [
                   ...(scope.allowedSectionIds.length > 0
                     ? [{ slot: { sectionId: { in: scope.allowedSectionIds } } }]
+                    : []),
+                  ...(scope.subSectionIds.length > 0 && scope.subTargetDateStr
+                    ? [
+                        {
+                          slot: { sectionId: { in: scope.subSectionIds } },
+                          substituteDate: parseDateOnly(scope.subTargetDateStr),
+                        },
+                      ]
                     : []),
                   ...(scope.ownStaffId
                     ? [
