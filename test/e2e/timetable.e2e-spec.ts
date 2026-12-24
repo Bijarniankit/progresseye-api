@@ -412,7 +412,7 @@ describe("Phase 16a: Timetable, Leave & Substitutions E2E Suite", () => {
 
     const inviteEmail = `rohan.kulkarni.${schoolAId.slice(0, 6)}@example.com`;
     await request(app.getHttpServer())
-      .post("/api/v1/identity/roles/invites")
+      .post("/api/v1/identity/invites")
       .set("Authorization", `Bearer ${principalAToken}`)
       .send({
         roleId: teacherRoleAId,
@@ -432,7 +432,7 @@ describe("Phase 16a: Timetable, Leave & Substitutions E2E Suite", () => {
         token: captured!.token,
         password: "StrongInvitePass!2026",
       })
-      .expect(201);
+      .expect(200);
 
     const linkedProfile = await prisma.withTenant(schoolAId, (tx) =>
       tx.staffProfile.findUniqueOrThrow({ where: { id: importedSubStaffId } }),
