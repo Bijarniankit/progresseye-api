@@ -19,6 +19,7 @@ import { DiagnosticModule } from "./modules/platform/diagnostic/diagnostic.modul
 import { HealthModule } from "./modules/platform/health/health.module";
 import { PlatformModule } from "./modules/platform/platform.module";
 import { PublicModule } from "./modules/public/public.module";
+import { TimetableModule } from "./modules/timetable/timetable.module";
 
 @Module({
   imports: [
@@ -111,6 +112,7 @@ import { PublicModule } from "./modules/public/public.module";
     IdentityModule,
     AcademicModule,
     PeopleModule,
+    TimetableModule,
     ImportsModule,
     PlatformModule,
   ],

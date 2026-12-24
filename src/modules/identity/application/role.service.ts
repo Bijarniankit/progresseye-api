@@ -1298,6 +1298,22 @@ export class RoleService {
         throw new NotFoundException("School not found");
       }
 
+      if (dto.staffProfileId) {
+        const staffProfile = await tx.staffProfile.findFirst({
+          where: { id: dto.staffProfileId, schoolId, deletedAt: null },
+          select: { id: true, userId: true },
+        });
+        if (!staffProfile) {
+          throw new NotFoundException("Staff profile not found");
+        }
+        if (staffProfile.userId) {
+          throw new ConflictException({
+            code: ErrorCode.CONFLICT,
+            message: "Staff profile is already linked to a user",
+          });
+        }
+      }
+
       const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
 
       // 4. Generic non-enumerating response when email already exists (identical shape & message)
@@ -1322,6 +1338,7 @@ export class RoleService {
         data: {
           schoolId,
           roleId: role.id,
+          staffProfileId: dto.staffProfileId ?? null,
           email: dto.email,
           firstName: dto.firstName || null,
           lastName: dto.lastName || null,

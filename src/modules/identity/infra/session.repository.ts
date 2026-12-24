@@ -1,5 +1,6 @@
-import { Injectable } from "@nestjs/common";
+import { ConflictException, Injectable } from "@nestjs/common";
 import { Prisma } from "@prisma/client";
+import { ErrorCode } from "../../../common/errors/error-codes.enum";
 import { PrismaService } from "../../../infra/prisma/prisma.service";
 
 export interface CreateSessionParams {
@@ -744,6 +745,7 @@ export class SessionRepository {
     schoolId: string;
     inviteId: string;
     roleId: string;
+    staffProfileId?: string | null;
     email: string;
     firstName: string;
     lastName: string;
@@ -774,7 +776,46 @@ export class SessionRepository {
         },
       });
 
-      // 3. Mark invite used
+      // 3. Link existing staff_profiles row ONLY via explicit staffProfileId set on the invite
+      if (params.staffProfileId) {
+        const staffProfile = await tx.staffProfile.findFirst({
+          where: {
+            id: params.staffProfileId,
+            schoolId: params.schoolId,
+          },
+          select: { id: true, userId: true, deletedAt: true },
+        });
+        if (!staffProfile || staffProfile.deletedAt !== null) {
+          throw new ConflictException({
+            code: ErrorCode.CONFLICT,
+            message: "Invited staff profile was deleted or does not exist",
+          });
+        }
+        if (staffProfile.userId !== null) {
+          throw new ConflictException({
+            code: ErrorCode.CONFLICT,
+            message: "Invited staff profile is already linked to a user",
+          });
+        }
+
+        const linked = await tx.staffProfile.updateMany({
+          where: {
+            id: params.staffProfileId,
+            schoolId: params.schoolId,
+            deletedAt: null,
+            userId: null,
+          },
+          data: { userId: user.id },
+        });
+        if (linked.count !== 1) {
+          throw new ConflictException({
+            code: ErrorCode.CONFLICT,
+            message: "Invited staff profile could not be linked",
+          });
+        }
+      }
+
+      // 4. Mark invite used
       await tx.schoolInvite.update({
         where: { id: params.inviteId },
         data: { usedAt: new Date() },
