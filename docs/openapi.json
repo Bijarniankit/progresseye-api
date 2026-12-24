@@ -5104,7 +5104,7 @@
     },
     "/api/v1/attendance/devices/punch": {
       "post": {
-        "operationId": "AttendanceController_recordDevicePunch",
+        "operationId": "AttendanceDevicePunchController_recordDevicePunch",
         "parameters": [],
         "requestBody": {
           "required": true,
@@ -5128,14 +5128,9 @@
             }
           }
         },
-        "security": [
-          {
-            "bearer": []
-          }
-        ],
         "summary": "Ingest an idempotent biometric/RFID attendance punch via HMAC auth",
         "tags": [
-          "Attendance"
+          "Attendance Devices"
         ]
       }
     },
