@@ -80,6 +80,7 @@ describe("Phase 16b: Attendance, Reports, Devices & Outbox E2E Suite", () => {
 
   const todayIst = getTodayIstDateOnly();
   const yesterdayStr = addDaysUtc(todayIst, -1);
+  const twoDaysAgoStr = addDaysUtc(todayIst, -2);
   const tomorrowStr = addDaysUtc(todayIst, 1);
   const currentYear = Number(todayIst.slice(0, 4));
   const yearStartStr = `${currentYear}-01-01`;
@@ -409,7 +410,6 @@ describe("Phase 16b: Attendance, Reports, Devices & Outbox E2E Suite", () => {
             schoolId: schoolAId,
             userId: studentA1UserId,
             admissionNumber: "2026/0101",
-            deviceCardId: "CARD-A101",
             firstName: "Kabir",
             lastName: "Sharma",
             dateOfBirth: new Date("2012-03-15T00:00:00.000Z"),
@@ -643,6 +643,32 @@ describe("Phase 16b: Attendance, Reports, Devices & Outbox E2E Suite", () => {
     expect(m1Retry.body.deduplicated).toBe(true);
     expect(m1Retry.body.absentOutboxCount).toBe(0);
 
+    // Same clientRequestId with DIFFERENT payload or DIFFERENT user -> 409 CONFLICT
+    await request(app.getHttpServer())
+      .post("/api/v1/attendance/records/bulk")
+      .set("Authorization", `Bearer ${principalAToken}`)
+      .send({
+        clientRequestId: req1Id,
+        academicYearId: yearAId,
+        sectionId: sectionA1Id,
+        attendanceDate: yesterdayStr,
+        overrideReason: "Bus breakdown note with free text",
+        entries: [{ studentId: studentA1Id, status: "present", expectedVersion: null }],
+      })
+      .expect(409);
+
+    await request(app.getHttpServer())
+      .post("/api/v1/attendance/records/bulk")
+      .set("Authorization", `Bearer ${teacherA1Token}`)
+      .send({
+        clientRequestId: req1Id,
+        academicYearId: yearAId,
+        sectionId: sectionA1Id,
+        attendanceDate: todayIst,
+        entries: [{ studentId: studentA1Id, status: "absent", expectedVersion: null }],
+      })
+      .expect(409);
+
     // Audit payload must NOT contain free-text overrideReason
     const overrideAudit = await prisma.withTenant(schoolAId, (tx) =>
       tx.auditLog.findFirst({
@@ -738,6 +764,49 @@ describe("Phase 16b: Attendance, Reports, Devices & Outbox E2E Suite", () => {
       }),
     );
     expect(correctionEvent).not.toBeNull();
+
+    // Process correction, then mark absent again -> MUST emit a NEW absence event
+    await processPendingAttendanceOutbox(appPrisma, 50);
+
+    const reAbsent = await request(app.getHttpServer())
+      .post("/api/v1/attendance/records/bulk")
+      .set("Authorization", `Bearer ${teacherA1Token}`)
+      .send({
+        clientRequestId: uuidv7(),
+        academicYearId: yearAId,
+        sectionId: sectionA1Id,
+        attendanceDate: todayIst,
+        entries: [{ studentId: studentA1Id, status: "absent", expectedVersion: 2 }],
+      })
+      .expect(200);
+    expect(reAbsent.body.absentOutboxCount).toBe(1);
+
+    // Concurrent first-time marking of twoDaysAgoStr by two users -> [200, 409], never 500
+    const [firstA, firstB] = await Promise.all([
+      request(app.getHttpServer())
+        .post("/api/v1/attendance/records/bulk")
+        .set("Authorization", `Bearer ${principalAToken}`)
+        .send({
+          clientRequestId: uuidv7(),
+          academicYearId: yearAId,
+          sectionId: sectionA1Id,
+          attendanceDate: twoDaysAgoStr,
+          overrideReason: "Concurrent first-time A",
+          entries: [{ studentId: studentA1Id, status: "present", expectedVersion: null }],
+        }),
+      request(app.getHttpServer())
+        .post("/api/v1/attendance/records/bulk")
+        .set("Authorization", `Bearer ${principalAToken}`)
+        .send({
+          clientRequestId: uuidv7(),
+          academicYearId: yearAId,
+          sectionId: sectionA1Id,
+          attendanceDate: twoDaysAgoStr,
+          overrideReason: "Concurrent first-time B",
+          entries: [{ studentId: studentA1Id, status: "absent", expectedVersion: null }],
+        }),
+    ]);
+    expect([firstA.status, firstB.status].sort()).toEqual([200, 409]);
   });
 
   it("enforces role-scoped reads, period-mode substitute isolation (P1 sub cannot mark P2), and formula-safe exports", async () => {
@@ -808,6 +877,22 @@ describe("Phase 16b: Attendance, Reports, Devices & Outbox E2E Suite", () => {
       })
       .expect(403);
 
+    // Period mode: Period 2 absent must NOT create an absence outbox event
+    const p2Absent = await request(app.getHttpServer())
+      .post("/api/v1/attendance/records/bulk")
+      .set("Authorization", `Bearer ${principalAToken}`)
+      .send({
+        clientRequestId: uuidv7(),
+        academicYearId: yearAId,
+        sectionId: sectionA1Id,
+        attendanceDate: yesterdayStr,
+        periodId: period2Id,
+        overrideReason: "Period 2 check",
+        entries: [{ studentId: studentA1Id, status: "absent", expectedVersion: null }],
+      })
+      .expect(200);
+    expect(p2Absent.body.absentOutboxCount).toBe(0);
+
     // Restore daily mode
     await request(app.getHttpServer())
       .put("/api/v1/attendance/settings")
@@ -816,8 +901,41 @@ describe("Phase 16b: Attendance, Reports, Devices & Outbox E2E Suite", () => {
       .expect(200);
   });
 
-  it("authenticates device punches (present only, deviceUserId mapping, unknown ID logging, concurrent duplicates via ON CONFLICT)", async () => {
+  it("authenticates device punches (present only, API card assignment, unknown ID logging, concurrent duplicates via ON CONFLICT, immediate key revoke, and rate limit)", async () => {
     if (!dbAvailable) return;
+
+    // Assign deviceCardId through the API (403 for teacher, 404 for cross-school, 409 for duplicate, 200 to set/clear)
+    await request(app.getHttpServer())
+      .put(`/api/v1/attendance/students/${studentA1Id}/device-card`)
+      .set("Authorization", `Bearer ${teacherA1Token}`)
+      .send({ deviceCardId: "CARD-A101" })
+      .expect(403);
+
+    await request(app.getHttpServer())
+      .put(`/api/v1/attendance/students/${studentA1Id}/device-card`)
+      .set("Authorization", `Bearer ${principalBToken}`)
+      .send({ deviceCardId: "CARD-A101" })
+      .expect(404);
+
+    await request(app.getHttpServer())
+      .put(`/api/v1/attendance/students/${studentA1Id}/device-card`)
+      .set("Authorization", `Bearer ${principalAToken}`)
+      .send({ deviceCardId: "CARD-A101" })
+      .expect(200);
+
+    // Duplicate card rejected with 409
+    await request(app.getHttpServer())
+      .put(`/api/v1/attendance/students/${studentA2Id}/device-card`)
+      .set("Authorization", `Bearer ${principalAToken}`)
+      .send({ deviceCardId: "CARD-A101" })
+      .expect(409);
+
+    // Clear studentA2Id card works
+    await request(app.getHttpServer())
+      .put(`/api/v1/attendance/students/${studentA2Id}/device-card`)
+      .set("Authorization", `Bearer ${principalAToken}`)
+      .send({ deviceCardId: null })
+      .expect(200);
 
     const reg = await request(app.getHttpServer())
       .post("/api/v1/attendance/devices")
@@ -874,6 +992,41 @@ describe("Phase 16b: Attendance, Reports, Devices & Outbox E2E Suite", () => {
     expect(d1.status).toBe(200);
     expect(d2.status).toBe(200);
     expect([d1.body.deduplicated, d2.body.deduplicated].sort()).toEqual([false, true]);
+
+    // Rotate & immediately revoke secondary key -> key1 immediately returns 401
+    await request(app.getHttpServer())
+      .post(`/api/v1/attendance/devices/${deviceId}/rotate-key`)
+      .set("Authorization", `Bearer ${principalAToken}`)
+      .expect(200);
+    await request(app.getHttpServer())
+      .post(`/api/v1/attendance/devices/${deviceId}/revoke-secondary-key`)
+      .set("Authorization", `Bearer ${principalAToken}`)
+      .expect(200);
+    await request(app.getHttpServer())
+      .post("/api/v1/attendance/devices/punch")
+      .set("x-school-id", schoolAId)
+      .set("x-device-id", deviceId)
+      .set("x-device-timestamp", nowTs)
+      .set("x-device-signature", sig)
+      .send(punchBody)
+      .expect(401);
+
+    // Rate limit on punch endpoint (30 req/60s) -> 429
+    let hit429 = false;
+    for (let i = 0; i < 35; i++) {
+      const r = await request(app.getHttpServer())
+        .post("/api/v1/attendance/devices/punch")
+        .set("x-school-id", schoolAId)
+        .set("x-device-id", deviceId)
+        .set("x-device-timestamp", nowTs)
+        .set("x-device-signature", sig)
+        .send(punchBody);
+      if (r.status === 429) {
+        hit429 = true;
+        break;
+      }
+    }
+    expect(hit429).toBe(true);
   });
 
   it("creates partitions via SECURITY DEFINER as progresseye_app, verifies ownership + forced RLS on partitions, and rejects direct DDL", async () => {

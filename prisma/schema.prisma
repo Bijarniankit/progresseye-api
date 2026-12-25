@@ -1145,6 +1145,8 @@ model AttendanceBulkRequest {
   id                String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   schoolId          String   @map("school_id") @db.Uuid
   clientRequestId   String   @map("client_request_id") @db.Uuid
+  actorUserId       String   @map("actor_user_id") @db.Uuid
+  requestHash       String   @map("request_hash")
   sectionId         String   @map("section_id") @db.Uuid
   attendanceDate    DateTime @map("attendance_date") @db.Date
   periodId          String?  @map("period_id") @db.Uuid

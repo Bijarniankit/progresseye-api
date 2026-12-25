@@ -5102,6 +5102,52 @@
         ]
       }
     },
+    "/api/v1/attendance/students/{studentId}/device-card": {
+      "put": {
+        "operationId": "AttendanceController_setStudentDeviceCard",
+        "parameters": [
+          {
+            "name": "studentId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetStudentDeviceCardDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StudentDeviceCardResponseDto"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Set or clear a student's biometric/RFID device card ID",
+        "tags": [
+          "Attendance"
+        ]
+      }
+    },
     "/api/v1/attendance/devices/punch": {
       "post": {
         "operationId": "AttendanceDevicePunchController_recordDevicePunch",
@@ -10881,6 +10927,49 @@
         "required": [
           "device",
           "primarySecret"
+        ]
+      },
+      "SetStudentDeviceCardDto": {
+        "type": "object",
+        "properties": {
+          "deviceCardId": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 80
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "x-nestjs_zod-uses-3-point-1-syntax": true,
+            "x-nestjs_zod-empty-type": true
+          }
+        },
+        "required": [
+          "deviceCardId"
+        ]
+      },
+      "StudentDeviceCardResponseDto": {
+        "type": "object",
+        "properties": {
+          "studentId": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "deviceCardId": {
+            "x-nestjs_zod-empty-type": true,
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "studentId",
+          "deviceCardId"
         ]
       },
       "DevicePunchDto": {

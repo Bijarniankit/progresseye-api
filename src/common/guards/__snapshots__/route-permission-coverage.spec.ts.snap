@@ -138,6 +138,7 @@ exports[`Route Permission Coverage (Phase 13) should match committed routes snap
   "PUT    /api/v1/academic/terms/:id                    AcademicController.updateTerm                     RBAC: academic.year.manage",
   "PUT    /api/v1/academic/years/:id                    AcademicController.updateYear                     RBAC: academic.year.manage",
   "PUT    /api/v1/attendance/settings                   AttendanceController.updateSettings                 RBAC: attendance.override.manage",
+  "PUT    /api/v1/attendance/students/:studentId/device-card AttendanceController.setStudentDeviceCard           RBAC: people.student.write",
   "PUT    /api/v1/identity/roles/:id                    RoleController.updateRole                     RBAC: identity.role.update",
   "PUT    /api/v1/people/guardians/:id                  PeopleController.updateGuardian                 RBAC: people.student.write",
   "PUT    /api/v1/people/staff/:id                      PeopleController.updateStaff                    RBAC: people.staff.write",

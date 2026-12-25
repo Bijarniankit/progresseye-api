@@ -7,7 +7,7 @@ import {
   NotFoundException,
   UnauthorizedException,
 } from "@nestjs/common";
-import type { Prisma } from "@prisma/client";
+import { Prisma } from "@prisma/client";
 import { ErrorCode } from "../../../common/errors/error-codes.enum";
 import { AppConfigService } from "../../../config/config.service";
 import { PrismaService } from "../../../infra/prisma/prisma.service";
@@ -32,8 +32,10 @@ import type {
   ListAttendanceRecordsQueryDto,
   MonthlyAttendanceReportQueryDto,
   MonthlyAttendanceStudentSummaryDto,
+  SetStudentDeviceCardDto,
   StudentAttendanceHistoryQueryDto,
   StudentAttendanceHistoryResponseDto,
+  StudentDeviceCardResponseDto,
   UpdateAttendanceSettingsDto,
 } from "../dto/attendance.dto";
 
@@ -531,14 +533,37 @@ export class AttendanceService {
         });
       }
 
-      // Idempotency via clientRequestId (ON CONFLICT DO NOTHING)
+      // Idempotency via clientRequestId + canonical requestHash
+      const canonicalPayload = JSON.stringify({
+        actorUserId,
+        academicYearId: dto.academicYearId,
+        sectionId: dto.sectionId,
+        attendanceDate: dto.attendanceDate,
+        periodId,
+        entries: studentIds.map((id) => {
+          const e = entryMap.get(id)!;
+          return {
+            studentId: id,
+            status: e.status,
+            expectedVersion: e.expectedVersion,
+            remarks: e.remarks,
+          };
+        }),
+      });
+      const requestHash = crypto
+        .createHash("sha256")
+        .update(canonicalPayload, "utf8")
+        .digest("hex");
+
       const insertedReq = await tx.$queryRaw<Array<{ id: string }>>`
         INSERT INTO attendance_bulk_requests (
-          id, school_id, client_request_id, section_id, attendance_date, period_id,
+          id, school_id, client_request_id, actor_user_id, request_hash,
+          section_id, attendance_date, period_id,
           marked_count, absent_outbox_count, created_at
         )
         VALUES (
           gen_random_uuid(), ${schoolId}::uuid, ${dto.clientRequestId}::uuid,
+          ${actorUserId}::uuid, ${requestHash},
           ${dto.sectionId}::uuid, ${attendanceDate}::date, ${periodId}::uuid,
           ${studentIds.length}, 0, NOW()
         )
@@ -550,6 +575,12 @@ export class AttendanceService {
         const existingReq = await tx.attendanceBulkRequest.findFirstOrThrow({
           where: { schoolId, clientRequestId: dto.clientRequestId },
         });
+        if (existingReq.actorUserId !== actorUserId || existingReq.requestHash !== requestHash) {
+          throw new ConflictException({
+            code: ErrorCode.CONFLICT,
+            message: "clientRequestId was already used with a different request payload or user",
+          });
+        }
         const existingRecords = await tx.attendanceRecord.findMany({
           where: {
             schoolId,
@@ -570,6 +601,11 @@ export class AttendanceService {
           records: existingRecords.map((r) => this.mapRecordRow(r)),
         };
       }
+
+      // Serialize concurrent first-time markings on the same (school, section, date)
+      await tx.$executeRaw`
+        SELECT pg_advisory_xact_lock(hashtext(${`${schoolId}:${dto.sectionId}:${dto.attendanceDate}`}))
+      `;
 
       // Lock existing attendance_records rows for these students in sorted order
       const existingLocked =
@@ -620,6 +656,17 @@ export class AttendanceService {
         }
       }
 
+      // Only daily mode or Period 1 in period mode may create, cancel, or correct absence events
+      let isAuthoritativeForAbsence = mode === "daily";
+      if (mode === "period") {
+        const authPeriod = await this.resolveAuthoritativePeriodFilter(
+          tx,
+          schoolId,
+          dto.academicYearId,
+        );
+        isAuthoritativeForAbsence = periodId !== null && periodId === authPeriod.periodId;
+      }
+
       const overrideReason =
         hasOverride && dto.attendanceDate !== todayIst
           ? (dto.overrideReason?.trim() ?? null)
@@ -659,18 +706,25 @@ export class AttendanceService {
           `;
         }
 
-        // One absence event per student per day; cancel or correct when mark changes
+        if (!isAuthoritativeForAbsence) {
+          continue;
+        }
+
+        // Decide from the LATEST non-cancelled outbox event for that student and day
         const absentDedupeKey = `absent:${studentId}:${dto.attendanceDate}`;
+        const correctedDedupeKey = `corrected:${studentId}:${dto.attendanceDate}`;
+        const latestEvent = await tx.outboxEvent.findFirst({
+          where: {
+            schoolId,
+            dedupeKey: { in: [absentDedupeKey, correctedDedupeKey] },
+            status: { in: ["PENDING", "PROCESSED"] },
+          },
+          orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+          select: { id: true, eventType: true, status: true },
+        });
+
         if (val.status === "absent") {
-          const existingAbsent = await tx.outboxEvent.findFirst({
-            where: {
-              schoolId,
-              dedupeKey: absentDedupeKey,
-              status: { in: ["PENDING", "PROCESSED"] },
-            },
-            select: { id: true },
-          });
-          if (!existingAbsent) {
+          if (!latestEvent) {
             await tx.outboxEvent.create({
               data: {
                 schoolId,
@@ -688,53 +742,55 @@ export class AttendanceService {
               },
             });
             absentOutboxCount += 1;
-          }
-        } else {
-          await tx.outboxEvent.updateMany({
-            where: {
-              schoolId,
-              dedupeKey: absentDedupeKey,
-              status: "PENDING",
-            },
-            data: { status: "CANCELLED" },
-          });
-
-          const processedAbsent = await tx.outboxEvent.findFirst({
-            where: {
-              schoolId,
-              dedupeKey: absentDedupeKey,
-              status: "PROCESSED",
-            },
-            select: { id: true },
-          });
-          if (processedAbsent) {
-            const correctedKey = `corrected:${studentId}:${dto.attendanceDate}`;
-            const existingCorrected = await tx.outboxEvent.findFirst({
-              where: {
-                schoolId,
-                dedupeKey: correctedKey,
-                status: { in: ["PENDING", "PROCESSED"] },
-              },
-              select: { id: true },
-            });
-            if (!existingCorrected) {
+          } else if (latestEvent.eventType === "ATTENDANCE.STUDENT_ABSENCE_CORRECTED") {
+            if (latestEvent.status === "PENDING") {
+              await tx.outboxEvent.update({
+                where: { id: latestEvent.id },
+                data: { status: "CANCELLED" },
+              });
+            } else {
               await tx.outboxEvent.create({
                 data: {
                   schoolId,
-                  eventType: "ATTENDANCE.STUDENT_ABSENCE_CORRECTED",
-                  dedupeKey: correctedKey,
+                  eventType: "ATTENDANCE.STUDENT_ABSENT",
+                  dedupeKey: absentDedupeKey,
                   payload: {
                     schoolId,
                     studentId,
                     sectionId: dto.sectionId,
                     academicYearId: dto.academicYearId,
                     attendanceDate: dto.attendanceDate,
-                    newStatus: val.status,
+                    periodId,
                   },
                   status: "PENDING",
                 },
               });
+              absentOutboxCount += 1;
             }
+          }
+        } else if (latestEvent && latestEvent.eventType === "ATTENDANCE.STUDENT_ABSENT") {
+          if (latestEvent.status === "PENDING") {
+            await tx.outboxEvent.update({
+              where: { id: latestEvent.id },
+              data: { status: "CANCELLED" },
+            });
+          } else {
+            await tx.outboxEvent.create({
+              data: {
+                schoolId,
+                eventType: "ATTENDANCE.STUDENT_ABSENCE_CORRECTED",
+                dedupeKey: correctedDedupeKey,
+                payload: {
+                  schoolId,
+                  studentId,
+                  sectionId: dto.sectionId,
+                  academicYearId: dto.academicYearId,
+                  attendanceDate: dto.attendanceDate,
+                  newStatus: val.status,
+                },
+                status: "PENDING",
+              },
+            });
           }
         }
       }
@@ -1237,6 +1293,60 @@ export class AttendanceService {
       filename: `attendance-${query.month}.csv`,
       buffer: Buffer.from(csv, "utf8"),
     };
+  }
+
+  // =========================================================
+  // Student Device Card Mapping
+  // =========================================================
+
+  async setStudentDeviceCard(
+    schoolId: string,
+    actorUserId: string,
+    studentId: string,
+    dto: SetStudentDeviceCardDto,
+  ): Promise<StudentDeviceCardResponseDto> {
+    assertUuid(studentId, "Student");
+    try {
+      return await this.prisma.withTenant(schoolId, async (tx) => {
+        const student = await tx.student.findFirst({
+          where: { id: studentId, schoolId, deletedAt: null },
+          select: { id: true },
+        });
+        if (!student) {
+          throw new NotFoundException("Student not found");
+        }
+
+        const updated = await tx.student.update({
+          where: { id: student.id },
+          data: { deviceCardId: dto.deviceCardId },
+          select: { id: true, deviceCardId: true },
+        });
+
+        await tx.auditLog.create({
+          data: {
+            schoolId,
+            userId: actorUserId,
+            action: "ATTENDANCE.STUDENT_DEVICE_CARD_UPDATE",
+            resource: "STUDENT",
+            resourceId: updated.id,
+            payload: { action: updated.deviceCardId ? "set" : "cleared" },
+          },
+        });
+
+        return {
+          studentId: updated.id,
+          deviceCardId: updated.deviceCardId,
+        };
+      });
+    } catch (err) {
+      if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === "P2002") {
+        throw new ConflictException({
+          code: ErrorCode.CONFLICT,
+          message: "Device card ID is already assigned to another student",
+        });
+      }
+      throw err;
+    }
   }
 
   // =========================================================

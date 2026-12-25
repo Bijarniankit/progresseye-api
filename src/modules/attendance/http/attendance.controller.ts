@@ -14,6 +14,7 @@ import {
   UseGuards,
 } from "@nestjs/common";
 import { ApiBearerAuth, ApiOperation, ApiResponse, ApiTags } from "@nestjs/swagger";
+import { Throttle } from "@nestjs/throttler";
 import type { FastifyReply, FastifyRequest } from "fastify";
 import { AuditExempt, AuditHandledInTransaction } from "../../../common/decorators/audit.decorator";
 import { Public } from "../../../common/decorators/public.decorator";
@@ -43,9 +44,12 @@ import {
   MonthlyAttendanceReportQueryDto,
   MonthlyAttendanceReportQuerySchema,
   MonthlyAttendanceStudentSummaryDto,
+  SetStudentDeviceCardDto,
+  SetStudentDeviceCardSchema,
   StudentAttendanceHistoryQueryDto,
   StudentAttendanceHistoryQuerySchema,
   StudentAttendanceHistoryResponseDto,
+  StudentDeviceCardResponseDto,
   UpdateAttendanceSettingsDto,
   UpdateAttendanceSettingsSchema,
 } from "../dto/attendance.dto";
@@ -263,6 +267,24 @@ export class AttendanceController {
   ): Promise<{ deleted: boolean; id: string }> {
     return this.attendanceService.deleteDevice(req.user.schoolId, req.user.userId, id);
   }
+
+  @Put("students/:studentId/device-card")
+  @RequirePermission("people.student.write")
+  @AuditHandledInTransaction("AttendanceService writes student device card update to audit_logs")
+  @ApiOperation({ summary: "Set or clear a student's biometric/RFID device card ID" })
+  @ApiResponse({ status: 200, type: StudentDeviceCardResponseDto })
+  async setStudentDeviceCard(
+    @Req() req: AuthenticatedRequest,
+    @Param("studentId") studentId: string,
+    @Body(new ZodValidationPipe(SetStudentDeviceCardSchema)) dto: SetStudentDeviceCardDto,
+  ): Promise<StudentDeviceCardResponseDto> {
+    return this.attendanceService.setStudentDeviceCard(
+      req.user.schoolId,
+      req.user.userId,
+      studentId,
+      dto,
+    );
+  }
 }
 
 @ApiTags("Attendance Devices")
@@ -273,6 +295,7 @@ export class AttendanceDevicePunchController {
   @Post("punch")
   @Public("Device HMAC-SHA256 authenticated punch ingestion endpoint")
   @AuditExempt("Machine-to-machine device punch logged in attendance_device_punches")
+  @Throttle({ default: { limit: 30, ttl: 60000 } })
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: "Ingest an idempotent biometric/RFID attendance punch via HMAC auth" })
   @ApiResponse({ status: 200, type: DevicePunchResponseDto })

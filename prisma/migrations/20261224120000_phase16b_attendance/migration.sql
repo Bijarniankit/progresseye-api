@@ -187,6 +187,8 @@ CREATE TABLE "attendance_bulk_requests" (
   "id"                  UUID NOT NULL DEFAULT gen_random_uuid(),
   "school_id"           UUID NOT NULL,
   "client_request_id"   UUID NOT NULL,
+  "actor_user_id"       UUID NOT NULL,
+  "request_hash"        TEXT NOT NULL,
   "section_id"          UUID NOT NULL,
   "attendance_date"     DATE NOT NULL,
   "period_id"           UUID,

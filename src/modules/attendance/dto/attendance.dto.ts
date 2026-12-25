@@ -208,3 +208,14 @@ export const DevicePunchResponseSchema = z.object({
   status: z.literal("present").nullable(),
 });
 export class DevicePunchResponseDto extends createZodDto(DevicePunchResponseSchema) {}
+
+export const SetStudentDeviceCardSchema = z.object({
+  deviceCardId: z.string().trim().min(1).max(80).nullable(),
+});
+export class SetStudentDeviceCardDto extends createZodDto(SetStudentDeviceCardSchema) {}
+
+export const StudentDeviceCardResponseSchema = z.object({
+  studentId: z.string().uuid(),
+  deviceCardId: z.string().nullable(),
+});
+export class StudentDeviceCardResponseDto extends createZodDto(StudentDeviceCardResponseSchema) {}
