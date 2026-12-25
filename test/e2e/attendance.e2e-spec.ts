@@ -368,7 +368,7 @@ describe("Phase 16b: Attendance, Reports, Devices & Outbox E2E Suite", () => {
           academicYearId: yearAId,
           sectionId: sectionA2Id,
           subjectId: subjectA1Id,
-          teacherStaffId: teacherA1StaffId,
+          teacherStaffId: subjectOnlyTeacherAStaffId,
           periodId: period1Id,
           dayOfWeek: slotDay,
           effectiveFrom: new Date(`${yearStartStr}T00:00:00.000Z`),
