@@ -16,17 +16,20 @@ export async function ensureAttendancePartitions(
 
   for (let offset = 0; offset <= monthsAhead; offset += 1) {
     const mStart = new Date(Date.UTC(startYear, startMonth + offset, 1));
-    const mEnd = new Date(Date.UTC(startYear, startMonth + offset + 1, 1));
-    const yyyy = mStart.getUTCFullYear();
-    const mm = String(mStart.getUTCMonth() + 1).padStart(2, "0");
-    const partitionName = `attendance_records_${yyyy}_${mm}`;
     const fromStr = mStart.toISOString().slice(0, 10);
-    const toStr = mEnd.toISOString().slice(0, 10);
-
-    await prisma.$executeRawUnsafe(
-      `CREATE TABLE IF NOT EXISTS "${partitionName}" PARTITION OF "attendance_records" FOR VALUES FROM ('${fromStr}') TO ('${toStr}')`,
-    );
-    created.push(partitionName);
+    try {
+      const rows = await prisma.$queryRaw<Array<{ ensure_attendance_partition: string }>>`
+        SELECT ensure_attendance_partition(${fromStr}::date)
+      `;
+      const name = rows[0]?.ensure_attendance_partition;
+      if (name) {
+        created.push(name);
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      console.error(`[AttendancePartitionJob] Failed for month ${fromStr}: ${msg}`);
+      throw err;
+    }
   }
 
   return created;
@@ -36,36 +39,48 @@ export async function processPendingAttendanceOutbox(
   prisma: PrismaService,
   limit = 50,
 ): Promise<number> {
-  const pending = await prisma.outboxEvent.findMany({
-    where: {
-      eventType: "ATTENDANCE.STUDENT_ABSENT",
-      status: "PENDING",
-    },
-    orderBy: { createdAt: "asc" },
-    take: limit,
-    select: { id: true, schoolId: true, retryCount: true },
+  // schools_tenant_isolation allows progresseye_app to list active schools when app.current_school_id is unset
+  const activeSchools = await prisma.school.findMany({
+    where: { isActive: true, deletedAt: null },
+    select: { id: true },
   });
 
   let processedCount = 0;
-  for (const evt of pending) {
-    try {
-      // Phase 16 stubbed provider dispatch (real SMS/WhatsApp provider wired in Phase 19)
-      await prisma.withTenant(evt.schoolId, async (tx) => {
-        await tx.outboxEvent.updateMany({
-          where: { id: evt.id, schoolId: evt.schoolId, status: "PENDING" },
-          data: { status: "PROCESSED", processedAt: new Date(), error: null },
-        });
+  for (const school of activeSchools) {
+    if (processedCount >= limit) break;
+    const remaining = limit - processedCount;
+
+    await prisma.withTenant(school.id, async (tx) => {
+      const pending = await tx.outboxEvent.findMany({
+        where: {
+          schoolId: school.id,
+          eventType: {
+            in: ["ATTENDANCE.STUDENT_ABSENT", "ATTENDANCE.STUDENT_ABSENCE_CORRECTED"],
+          },
+          status: "PENDING",
+        },
+        orderBy: { createdAt: "asc" },
+        take: remaining,
+        select: { id: true, retryCount: true },
       });
-      processedCount += 1;
-    } catch (err) {
-      const msg = err instanceof Error ? err.message.slice(0, 200) : "Outbox processing failed";
-      await prisma.withTenant(evt.schoolId, async (tx) => {
-        await tx.outboxEvent.updateMany({
-          where: { id: evt.id, schoolId: evt.schoolId },
-          data: { retryCount: evt.retryCount + 1, error: msg },
-        });
-      });
-    }
+
+      for (const evt of pending) {
+        try {
+          // Phase 16 stubbed provider dispatch (real SMS/WhatsApp provider wired in Phase 19)
+          await tx.outboxEvent.updateMany({
+            where: { id: evt.id, schoolId: school.id, status: "PENDING" },
+            data: { status: "PROCESSED", processedAt: new Date(), error: null },
+          });
+          processedCount += 1;
+        } catch (err) {
+          const msg = err instanceof Error ? err.message.slice(0, 200) : "Outbox processing failed";
+          await tx.outboxEvent.updateMany({
+            where: { id: evt.id, schoolId: school.id },
+            data: { retryCount: evt.retryCount + 1, error: msg },
+          });
+        }
+      }
+    });
   }
 
   return processedCount;

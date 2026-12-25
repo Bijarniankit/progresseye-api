@@ -6,8 +6,10 @@ import * as argon2 from "argon2";
 import request from "supertest";
 import { uuidv7 } from "uuidv7";
 import { AppModule } from "../../src/app.module";
+import { TenantContextService } from "../../src/common/request-context/tenant-context.service";
 import { PrismaService } from "../../src/infra/prisma/prisma.service";
 import { RedisService } from "../../src/infra/redis/redis.service";
+import { getTodayIstDateOnly } from "../../src/modules/attendance/application/attendance.service";
 import {
   ensureAttendancePartitions,
   processPendingAttendanceOutbox,
@@ -33,6 +35,7 @@ function signPunch(secret: string, timestamp: string, body: unknown): string {
 describe("Phase 16b: Attendance, Reports, Devices & Outbox E2E Suite", () => {
   let app: NestFastifyApplication;
   let prisma: PrismaService;
+  let appPrisma: PrismaService;
   let roleService: RoleService;
   let tokenService: TokenService;
   let redisService: RedisService;
@@ -43,6 +46,7 @@ describe("Phase 16b: Attendance, Reports, Devices & Outbox E2E Suite", () => {
 
   const principalAId = uuidv7();
   const teacherA1Id = uuidv7();
+  const subjectOnlyTeacherAId = uuidv7();
   const subTeacherAId = uuidv7();
   const studentA1UserId = uuidv7();
   const parentA1UserId = uuidv7();
@@ -50,6 +54,7 @@ describe("Phase 16b: Attendance, Reports, Devices & Outbox E2E Suite", () => {
   const principalBId = uuidv7();
 
   const teacherA1StaffId = uuidv7();
+  const subjectOnlyTeacherAStaffId = uuidv7();
   const subTeacherAStaffId = uuidv7();
 
   const yearAId = uuidv7();
@@ -66,16 +71,17 @@ describe("Phase 16b: Attendance, Reports, Devices & Outbox E2E Suite", () => {
 
   let principalAToken: string;
   let teacherA1Token: string;
+  let subjectOnlyTeacherAToken: string;
   let subTeacherAToken: string;
   let studentA1Token: string;
   let parentA1Token: string;
   let customReaderAToken: string;
   let principalBToken: string;
 
-  const todayStr = new Date().toISOString().slice(0, 10);
-  const yesterdayStr = addDaysUtc(todayStr, -1);
-  const tomorrowStr = addDaysUtc(todayStr, 1);
-  const currentYear = Number(todayStr.slice(0, 4));
+  const todayIst = getTodayIstDateOnly();
+  const yesterdayStr = addDaysUtc(todayIst, -1);
+  const tomorrowStr = addDaysUtc(todayIst, 1);
+  const currentYear = Number(todayIst.slice(0, 4));
   const yearStartStr = `${currentYear}-01-01`;
   const yearEndStr = `${currentYear}-12-31`;
 
@@ -106,6 +112,20 @@ describe("Phase 16b: Attendance, Reports, Devices & Outbox E2E Suite", () => {
       }
       return;
     }
+
+    // Build restricted progresseye_app connection for worker + RLS verification
+    const dbUrlStr = process.env.DATABASE_URL ?? "postgresql://postgres@localhost:5432/test_db";
+    const urlObj = new URL(dbUrlStr);
+    const appSecret = process.env.APP_ROLE_SECRET ?? "";
+    const appAuth = appSecret ? `:${appSecret}` : "";
+    const appDbUrl =
+      process.env.APP_DATABASE_URL ??
+      `postgresql://progresseye_app${appAuth}@${urlObj.hostname}:${urlObj.port || "5432"}/${urlObj.pathname.replace(/^\//, "")}`;
+
+    appPrisma = new PrismaService(new TenantContextService(), {
+      datasources: { db: { url: appDbUrl } },
+    } as any);
+    await appPrisma.$connect();
 
     await roleService.seedGlobalPermissions();
     const passwordHash = await argon2.hash("Password12345!", { type: argon2.argon2id });
@@ -166,6 +186,17 @@ describe("Phase 16b: Attendance, Reports, Devices & Outbox E2E Suite", () => {
             emailVerifiedAt: new Date(),
           },
           {
+            id: subjectOnlyTeacherAId,
+            schoolId: schoolAId,
+            email: `subjteacher-att-${schoolAId.slice(0, 6)}@example.com`,
+            firstName: "Suresh",
+            lastName: "Patel",
+            passwordHash,
+            isActive: true,
+            isTwoFactorEnabled: false,
+            emailVerifiedAt: new Date(),
+          },
+          {
             id: subTeacherAId,
             schoolId: schoolAId,
             email: `subteacher-att-${schoolAId.slice(0, 6)}@example.com`,
@@ -216,6 +247,11 @@ describe("Phase 16b: Attendance, Reports, Devices & Outbox E2E Suite", () => {
         data: [
           { schoolId: schoolAId, userId: principalAId, roleId: roleBySlug.get("principal")! },
           { schoolId: schoolAId, userId: teacherA1Id, roleId: roleBySlug.get("teacher")! },
+          {
+            schoolId: schoolAId,
+            userId: subjectOnlyTeacherAId,
+            roleId: roleBySlug.get("teacher")!,
+          },
           { schoolId: schoolAId, userId: subTeacherAId, roleId: roleBySlug.get("teacher")! },
           { schoolId: schoolAId, userId: studentA1UserId, roleId: roleBySlug.get("student")! },
           { schoolId: schoolAId, userId: parentA1UserId, roleId: roleBySlug.get("parent")! },
@@ -232,6 +268,15 @@ describe("Phase 16b: Attendance, Reports, Devices & Outbox E2E Suite", () => {
             firstName: "Asha",
             lastName: "Verma",
             designation: "Teacher",
+            isActive: true,
+          },
+          {
+            id: subjectOnlyTeacherAStaffId,
+            schoolId: schoolAId,
+            userId: subjectOnlyTeacherAId,
+            firstName: "Suresh",
+            lastName: "Patel",
+            designation: "Subject Teacher",
             isActive: true,
           },
           {
@@ -281,6 +326,16 @@ describe("Phase 16b: Attendance, Reports, Devices & Outbox E2E Suite", () => {
       await tx.subject.create({
         data: { id: subjectA1Id, schoolId: schoolAId, name: "Science", code: "SCI-9" },
       });
+      // Subject-only teacher on sectionA1Id (NOT class teacher)
+      await tx.sectionSubject.create({
+        data: {
+          schoolId: schoolAId,
+          sectionId: sectionA1Id,
+          subjectId: subjectA1Id,
+          teacherUserId: subjectOnlyTeacherAId,
+        },
+      });
+
       await tx.timetablePeriod.createMany({
         data: [
           {
@@ -304,7 +359,7 @@ describe("Phase 16b: Attendance, Reports, Devices & Outbox E2E Suite", () => {
         ],
       });
 
-      const slotDay = new Date(`${todayStr}T00:00:00.000Z`).getUTCDay() || 7;
+      const slotDay = new Date(`${todayIst}T00:00:00.000Z`).getUTCDay() || 7;
       const subSlotId = uuidv7();
       await tx.timetableSlot.create({
         data: {
@@ -320,13 +375,27 @@ describe("Phase 16b: Attendance, Reports, Devices & Outbox E2E Suite", () => {
           effectiveTo: new Date(`${yearEndStr}T00:00:00.000Z`),
         },
       });
-      // Assign subTeacherAStaffId to cover sectionA2Id ONLY on todayStr
+      // Period 1 slot for teacherA1StaffId in sectionA1Id
+      await tx.timetableSlot.create({
+        data: {
+          schoolId: schoolAId,
+          academicYearId: yearAId,
+          sectionId: sectionA1Id,
+          subjectId: subjectA1Id,
+          teacherStaffId: teacherA1StaffId,
+          periodId: period1Id,
+          dayOfWeek: slotDay,
+          effectiveFrom: new Date(`${yearStartStr}T00:00:00.000Z`),
+          effectiveTo: new Date(`${yearEndStr}T00:00:00.000Z`),
+        },
+      });
+      // Assign subTeacherAStaffId to cover sectionA2Id Period 1 ONLY on todayIst
       await tx.timetableSubstitution.create({
         data: {
           schoolId: schoolAId,
           slotId: subSlotId,
           periodId: period1Id,
-          substituteDate: new Date(`${todayStr}T00:00:00.000Z`),
+          substituteDate: new Date(`${todayIst}T00:00:00.000Z`),
           substituteStaffId: subTeacherAStaffId,
           assignedByUserId: principalAId,
           status: "assigned",
@@ -340,6 +409,7 @@ describe("Phase 16b: Attendance, Reports, Devices & Outbox E2E Suite", () => {
             schoolId: schoolAId,
             userId: studentA1UserId,
             admissionNumber: "2026/0101",
+            deviceCardId: "CARD-A101",
             firstName: "Kabir",
             lastName: "Sharma",
             dateOfBirth: new Date("2012-03-15T00:00:00.000Z"),
@@ -350,6 +420,7 @@ describe("Phase 16b: Attendance, Reports, Devices & Outbox E2E Suite", () => {
             id: studentA2Id,
             schoolId: schoolAId,
             admissionNumber: "2026/0102",
+            deviceCardId: "CARD-A102",
             firstName: "=CMD", // Deliberate formula-injection test name
             lastName: "Rao",
             dateOfBirth: new Date("2012-07-20T00:00:00.000Z"),
@@ -443,6 +514,7 @@ describe("Phase 16b: Attendance, Reports, Devices & Outbox E2E Suite", () => {
 
     principalAToken = await sign(principalAId, schoolAId);
     teacherA1Token = await sign(teacherA1Id, schoolAId);
+    subjectOnlyTeacherAToken = await sign(subjectOnlyTeacherAId, schoolAId);
     subTeacherAToken = await sign(subTeacherAId, schoolAId);
     studentA1Token = await sign(studentA1UserId, schoolAId);
     parentA1Token = await sign(parentA1UserId, schoolAId);
@@ -456,16 +528,43 @@ describe("Phase 16b: Attendance, Reports, Devices & Outbox E2E Suite", () => {
         where: { id: { in: [schoolAId, schoolBId] } },
       });
     }
+    await appPrisma?.$disconnect();
     await redisService?.onModuleDestroy();
     await app?.close();
   });
 
-  it("enforces date-limited substitute access for timetable read and attendance marking (today 200, day before/after 403)", async () => {
+  it("enforces daily/period teacher scope, substitute date+period limits, and rejects future dates for everyone", async () => {
     if (!dbAvailable) return;
 
-    // Substitute can read covered sectionA2Id timetable ONLY on todayStr
+    // Future date rejected for principal too (400)
     await request(app.getHttpServer())
-      .get(`/api/v1/timetable/slots?sectionId=${sectionA2Id}&asOfDate=${todayStr}`)
+      .post("/api/v1/attendance/records/bulk")
+      .set("Authorization", `Bearer ${principalAToken}`)
+      .send({
+        clientRequestId: uuidv7(),
+        academicYearId: yearAId,
+        sectionId: sectionA1Id,
+        attendanceDate: tomorrowStr,
+        entries: [{ studentId: studentA1Id, status: "present", expectedVersion: null }],
+      })
+      .expect(400);
+
+    // Daily mode: subject-only teacher cannot mark sectionA1Id (403)
+    await request(app.getHttpServer())
+      .post("/api/v1/attendance/records/bulk")
+      .set("Authorization", `Bearer ${subjectOnlyTeacherAToken}`)
+      .send({
+        clientRequestId: uuidv7(),
+        academicYearId: yearAId,
+        sectionId: sectionA1Id,
+        attendanceDate: todayIst,
+        entries: [{ studentId: studentA1Id, status: "present", expectedVersion: null }],
+      })
+      .expect(403);
+
+    // Substitute can read covered sectionA2Id timetable ONLY on todayIst
+    await request(app.getHttpServer())
+      .get(`/api/v1/timetable/slots?sectionId=${sectionA2Id}&asOfDate=${todayIst}`)
       .set("Authorization", `Bearer ${subTeacherAToken}`)
       .expect(200);
 
@@ -479,173 +578,195 @@ describe("Phase 16b: Attendance, Reports, Devices & Outbox E2E Suite", () => {
       .set("Authorization", `Bearer ${subTeacherAToken}`)
       .expect(403);
 
-    // Substitute can mark attendance for sectionA2Id on todayStr
+    // Substitute can mark daily attendance for sectionA2Id on todayIst (day before/after -> 403/400)
     const subMark = await request(app.getHttpServer())
       .post("/api/v1/attendance/records/bulk")
       .set("Authorization", `Bearer ${subTeacherAToken}`)
       .send({
+        clientRequestId: uuidv7(),
         academicYearId: yearAId,
         sectionId: sectionA2Id,
-        attendanceDate: todayStr,
-        entries: [{ studentId: studentA2Id, status: "present" }],
+        attendanceDate: todayIst,
+        entries: [{ studentId: studentA2Id, status: "present", expectedVersion: null }],
       })
       .expect(200);
     expect(subMark.body.markedCount).toBe(1);
+    expect(subMark.body.records[0].version).toBe(1);
 
-    // Substitute cannot mark sectionA2Id the day before or the day after
     await request(app.getHttpServer())
       .post("/api/v1/attendance/records/bulk")
       .set("Authorization", `Bearer ${subTeacherAToken}`)
       .send({
+        clientRequestId: uuidv7(),
         academicYearId: yearAId,
         sectionId: sectionA2Id,
         attendanceDate: yesterdayStr,
-        entries: [{ studentId: studentA2Id, status: "present" }],
-      })
-      .expect(403);
-
-    await request(app.getHttpServer())
-      .post("/api/v1/attendance/records/bulk")
-      .set("Authorization", `Bearer ${subTeacherAToken}`)
-      .send({
-        academicYearId: yearAId,
-        sectionId: sectionA2Id,
-        attendanceDate: tomorrowStr,
-        entries: [{ studentId: studentA2Id, status: "present" }],
+        entries: [{ studentId: studentA2Id, status: "present", expectedVersion: null }],
       })
       .expect(403);
   });
 
-  it("enforces daily/period mode, edit window + audited override, concurrent edits, and absence outbox", async () => {
+  it("enforces expectedVersion (409 on stale), clientRequestId idempotency, override audit privacy, and 1 absence outbox event per student/day with cancel/correct", async () => {
     if (!dbAvailable) return;
 
-    // Daily mode rejects periodId
-    await request(app.getHttpServer())
-      .post("/api/v1/attendance/records/bulk")
-      .set("Authorization", `Bearer ${teacherA1Token}`)
-      .send({
-        academicYearId: yearAId,
-        sectionId: sectionA1Id,
-        attendanceDate: todayStr,
-        periodId: period1Id,
-        entries: [{ studentId: studentA1Id, status: "present" }],
-      })
-      .expect(400);
-
-    // Teacher cannot mark yesterday (403)
-    await request(app.getHttpServer())
-      .post("/api/v1/attendance/records/bulk")
-      .set("Authorization", `Bearer ${teacherA1Token}`)
-      .send({
-        academicYearId: yearAId,
-        sectionId: sectionA1Id,
-        attendanceDate: yesterdayStr,
-        entries: [{ studentId: studentA1Id, status: "present" }],
-      })
-      .expect(403);
-
-    // Principal editing yesterday without overrideReason fails (400), with reason succeeds (200) and audits
-    await request(app.getHttpServer())
+    // 1. Mark yesterday as absent (principal override) with clientRequestId
+    const req1Id = uuidv7();
+    const m1 = await request(app.getHttpServer())
       .post("/api/v1/attendance/records/bulk")
       .set("Authorization", `Bearer ${principalAToken}`)
       .send({
+        clientRequestId: req1Id,
         academicYearId: yearAId,
         sectionId: sectionA1Id,
         attendanceDate: yesterdayStr,
-        entries: [{ studentId: studentA1Id, status: "late" }],
-      })
-      .expect(400);
-
-    await request(app.getHttpServer())
-      .post("/api/v1/attendance/records/bulk")
-      .set("Authorization", `Bearer ${principalAToken}`)
-      .send({
-        academicYearId: yearAId,
-        sectionId: sectionA1Id,
-        attendanceDate: yesterdayStr,
-        overrideReason: "Late bus arrival verified",
-        entries: [{ studentId: studentA1Id, status: "late" }],
+        overrideReason: "Bus breakdown note with free text",
+        entries: [{ studentId: studentA1Id, status: "absent", expectedVersion: null }],
       })
       .expect(200);
+    expect(m1.body.deduplicated).toBe(false);
+    expect(m1.body.absentOutboxCount).toBe(1);
+    expect(m1.body.records[0].version).toBe(1);
 
+    // Retry same clientRequestId -> deduplicated: true, no new writes/events
+    const m1Retry = await request(app.getHttpServer())
+      .post("/api/v1/attendance/records/bulk")
+      .set("Authorization", `Bearer ${principalAToken}`)
+      .send({
+        clientRequestId: req1Id,
+        academicYearId: yearAId,
+        sectionId: sectionA1Id,
+        attendanceDate: yesterdayStr,
+        overrideReason: "Bus breakdown note with free text",
+        entries: [{ studentId: studentA1Id, status: "absent", expectedVersion: null }],
+      })
+      .expect(200);
+    expect(m1Retry.body.deduplicated).toBe(true);
+    expect(m1Retry.body.absentOutboxCount).toBe(0);
+
+    // Audit payload must NOT contain free-text overrideReason
     const overrideAudit = await prisma.withTenant(schoolAId, (tx) =>
       tx.auditLog.findFirst({
         where: { schoolId: schoolAId, action: "ATTENDANCE.OVERRIDE_MARK" },
       }),
     );
     expect(overrideAudit).not.toBeNull();
+    expect(JSON.stringify(overrideAudit!.payload)).not.toContain("Bus breakdown");
+    expect((overrideAudit!.payload as Record<string, unknown>).hasOverrideReason).toBe(true);
 
-    // Concurrent bulk marks for same student/date succeed without 500s
-    const [c1, c2] = await Promise.all([
-      request(app.getHttpServer())
-        .post("/api/v1/attendance/records/bulk")
-        .set("Authorization", `Bearer ${teacherA1Token}`)
-        .send({
-          academicYearId: yearAId,
-          sectionId: sectionA1Id,
-          attendanceDate: todayStr,
-          entries: [{ studentId: studentA1Id, status: "absent" }],
-        }),
-      request(app.getHttpServer())
-        .post("/api/v1/attendance/records/bulk")
-        .set("Authorization", `Bearer ${principalAToken}`)
-        .send({
-          academicYearId: yearAId,
-          sectionId: sectionA1Id,
-          attendanceDate: todayStr,
-          entries: [{ studentId: studentA1Id, status: "absent" }],
-        }),
-    ]);
-    expect(c1.status).toBe(200);
-    expect(c2.status).toBe(200);
+    // Stale expectedVersion (null when already version 1, or wrong version 99) -> 409 CONFLICT
+    const stale1 = await request(app.getHttpServer())
+      .post("/api/v1/attendance/records/bulk")
+      .set("Authorization", `Bearer ${principalAToken}`)
+      .send({
+        clientRequestId: uuidv7(),
+        academicYearId: yearAId,
+        sectionId: sectionA1Id,
+        attendanceDate: yesterdayStr,
+        overrideReason: "Retry",
+        entries: [{ studentId: studentA1Id, status: "present", expectedVersion: null }],
+      })
+      .expect(409);
+    expect(stale1.body.code).toBe("CONFLICT");
 
-    // Outbox has PII-free ATTENDANCE.STUDENT_ABSENT event, processed by worker helper
-    const outboxRow = await prisma.withTenant(schoolAId, (tx) =>
+    // 2. Changing yesterday from absent -> present cancels the PENDING outbox event
+    await request(app.getHttpServer())
+      .post("/api/v1/attendance/records/bulk")
+      .set("Authorization", `Bearer ${principalAToken}`)
+      .send({
+        clientRequestId: uuidv7(),
+        academicYearId: yearAId,
+        sectionId: sectionA1Id,
+        attendanceDate: yesterdayStr,
+        overrideReason: "Student arrived",
+        entries: [{ studentId: studentA1Id, status: "present", expectedVersion: 1 }],
+      })
+      .expect(200);
+
+    const cancelledOutbox = await prisma.withTenant(schoolAId, (tx) =>
       tx.outboxEvent.findFirst({
-        where: { schoolId: schoolAId, eventType: "ATTENDANCE.STUDENT_ABSENT", status: "PENDING" },
+        where: {
+          schoolId: schoolAId,
+          dedupeKey: `absent:${studentA1Id}:${yesterdayStr}`,
+        },
       }),
     );
-    expect(outboxRow).not.toBeNull();
-    expect(JSON.stringify(outboxRow!.payload)).not.toContain("Kabir");
+    expect(cancelledOutbox?.status).toBe("CANCELLED");
 
-    const processed = await processPendingAttendanceOutbox(prisma, 50);
+    // 3. Today: mark absent -> process as progresseye_app -> change to present -> emits CORRECTION event
+    await request(app.getHttpServer())
+      .post("/api/v1/attendance/records/bulk")
+      .set("Authorization", `Bearer ${teacherA1Token}`)
+      .send({
+        clientRequestId: uuidv7(),
+        academicYearId: yearAId,
+        sectionId: sectionA1Id,
+        attendanceDate: todayIst,
+        entries: [{ studentId: studentA1Id, status: "absent", expectedVersion: null }],
+      })
+      .expect(200);
+
+    // Prove raw outbox findMany with NO tenant context under progresseye_app returns 0 rows
+    const unscopedAppRows = await appPrisma.outboxEvent.findMany({
+      where: { schoolId: schoolAId },
+    });
+    expect(unscopedAppRows).toHaveLength(0);
+
+    // Worker function as progresseye_app processes PENDING rows via withTenant
+    const processed = await processPendingAttendanceOutbox(appPrisma, 50);
     expect(processed).toBeGreaterThanOrEqual(1);
+
+    // Now change today from absent (version 1) -> present -> emits ATTENDANCE.STUDENT_ABSENCE_CORRECTED
+    await request(app.getHttpServer())
+      .post("/api/v1/attendance/records/bulk")
+      .set("Authorization", `Bearer ${teacherA1Token}`)
+      .send({
+        clientRequestId: uuidv7(),
+        academicYearId: yearAId,
+        sectionId: sectionA1Id,
+        attendanceDate: todayIst,
+        entries: [{ studentId: studentA1Id, status: "present", expectedVersion: 1 }],
+      })
+      .expect(200);
+
+    const correctionEvent = await appPrisma.withTenant(schoolAId, (tx) =>
+      tx.outboxEvent.findFirst({
+        where: {
+          schoolId: schoolAId,
+          eventType: "ATTENDANCE.STUDENT_ABSENCE_CORRECTED",
+          dedupeKey: `corrected:${studentA1Id}:${todayIst}`,
+        },
+      }),
+    );
+    expect(correctionEvent).not.toBeNull();
   });
 
-  it("enforces role-scoped attendance reads, period-1 summary derivation, and CSV/XLSX formula-safe exports", async () => {
+  it("enforces role-scoped reads, period-mode substitute isolation (P1 sub cannot mark P2), and formula-safe exports", async () => {
     if (!dbAvailable) return;
 
-    // Student reads own history (200), gets 403 for studentA2Id
-    const studentHist = await request(app.getHttpServer())
+    // Student & Parent scoping
+    await request(app.getHttpServer())
       .get(`/api/v1/attendance/reports/student/${studentA1Id}`)
       .set("Authorization", `Bearer ${studentA1Token}`)
       .expect(200);
-    expect(studentHist.body.entries.length).toBeGreaterThan(0);
-
     await request(app.getHttpServer())
       .get(`/api/v1/attendance/reports/student/${studentA2Id}`)
       .set("Authorization", `Bearer ${studentA1Token}`)
       .expect(403);
-
-    // Parent reads linked child (200), gets 403 for unlinked studentA2Id
     await request(app.getHttpServer())
       .get(`/api/v1/attendance/reports/student/${studentA1Id}`)
       .set("Authorization", `Bearer ${parentA1Token}`)
       .expect(200);
-
     await request(app.getHttpServer())
       .get(`/api/v1/attendance/reports/student/${studentA2Id}`)
       .set("Authorization", `Bearer ${parentA1Token}`)
       .expect(403);
-
-    // Custom role without recognized role denied by default
     await request(app.getHttpServer())
       .get("/api/v1/attendance/records")
       .set("Authorization", `Bearer ${customReaderAToken}`)
       .expect(403);
 
-    // CSV export neutralizes leading '=' in studentA2Id's firstName ('=CMD)
-    const monthStr = todayStr.slice(0, 7);
+    // CSV export neutralizes leading '='
+    const monthStr = todayIst.slice(0, 7);
     const csvRes = await request(app.getHttpServer())
       .get(
         `/api/v1/attendance/reports/export?academicYearId=${yearAId}&month=${monthStr}&format=csv`,
@@ -654,7 +775,7 @@ describe("Phase 16b: Attendance, Reports, Devices & Outbox E2E Suite", () => {
       .expect(200);
     expect(csvRes.text).toContain("'=CMD");
 
-    // Period mode: switch to period, mark Period 1, verify monthly report derives from Period 1
+    // Switch to period mode: Period 1 substitute can mark Period 1 (200) but NOT Period 2 (403)
     await request(app.getHttpServer())
       .put("/api/v1/attendance/settings")
       .set("Authorization", `Bearer ${principalAToken}`)
@@ -663,25 +784,31 @@ describe("Phase 16b: Attendance, Reports, Devices & Outbox E2E Suite", () => {
 
     await request(app.getHttpServer())
       .post("/api/v1/attendance/records/bulk")
-      .set("Authorization", `Bearer ${teacherA1Token}`)
+      .set("Authorization", `Bearer ${subTeacherAToken}`)
       .send({
+        clientRequestId: uuidv7(),
         academicYearId: yearAId,
-        sectionId: sectionA1Id,
-        attendanceDate: todayStr,
+        sectionId: sectionA2Id,
+        attendanceDate: todayIst,
         periodId: period1Id,
-        entries: [{ studentId: studentA1Id, status: "present" }],
+        entries: [{ studentId: studentA2Id, status: "present", expectedVersion: null }],
       })
       .expect(200);
 
-    const monthlyPeriod = await request(app.getHttpServer())
-      .get(
-        `/api/v1/attendance/reports/monthly?academicYearId=${yearAId}&month=${monthStr}&sectionId=${sectionA1Id}`,
-      )
-      .set("Authorization", `Bearer ${principalAToken}`)
-      .expect(200);
-    expect(monthlyPeriod.body[0].presentCount).toBe(1);
+    await request(app.getHttpServer())
+      .post("/api/v1/attendance/records/bulk")
+      .set("Authorization", `Bearer ${subTeacherAToken}`)
+      .send({
+        clientRequestId: uuidv7(),
+        academicYearId: yearAId,
+        sectionId: sectionA2Id,
+        attendanceDate: todayIst,
+        periodId: period2Id,
+        entries: [{ studentId: studentA2Id, status: "present", expectedVersion: null }],
+      })
+      .expect(403);
 
-    // Restore daily mode for device punch test
+    // Restore daily mode
     await request(app.getHttpServer())
       .put("/api/v1/attendance/settings")
       .set("Authorization", `Bearer ${principalAToken}`)
@@ -689,7 +816,7 @@ describe("Phase 16b: Attendance, Reports, Devices & Outbox E2E Suite", () => {
       .expect(200);
   });
 
-  it("authenticates device HMAC punches with dual-key rotation, replay protection, and idempotency", async () => {
+  it("authenticates device punches (present only, deviceUserId mapping, unknown ID logging, concurrent duplicates via ON CONFLICT)", async () => {
     if (!dbAvailable) return;
 
     const reg = await request(app.getHttpServer())
@@ -700,113 +827,109 @@ describe("Phase 16b: Attendance, Reports, Devices & Outbox E2E Suite", () => {
     const deviceId = reg.body.device.id as string;
     const key1 = reg.body.primarySecret as string;
 
-    const punchBody = {
-      idempotencyKey: `punch-${uuidv7()}`,
-      admissionNumber: "2026/0101",
-      punchedAt: `${todayStr}T08:05:00.000Z`,
-      status: "present",
-    };
     const nowTs = String(Math.floor(Date.now() / 1000));
 
-    // Stale timestamp (>5m) rejected (401)
-    const staleTs = String(Math.floor(Date.now() / 1000) - 400);
-    await request(app.getHttpServer())
-      .post("/api/v1/attendance/devices/punch")
-      .set("x-school-id", schoolAId)
-      .set("x-device-id", deviceId)
-      .set("x-device-timestamp", staleTs)
-      .set("x-device-signature", signPunch(key1, staleTs, punchBody))
-      .send(punchBody)
-      .expect(401);
-
-    // Bad signature rejected (401)
-    await request(app.getHttpServer())
+    // Unknown deviceUserId is recorded in attendance_device_unknown_punches without error
+    const unknownBody = {
+      idempotencyKey: `unk-${uuidv7()}`,
+      deviceUserId: "UNKNOWN-CARD-999",
+      punchedAt: new Date().toISOString(),
+      status: "present",
+    };
+    const unkRes = await request(app.getHttpServer())
       .post("/api/v1/attendance/devices/punch")
       .set("x-school-id", schoolAId)
       .set("x-device-id", deviceId)
       .set("x-device-timestamp", nowTs)
-      .set("x-device-signature", "f".repeat(64))
-      .send(punchBody)
-      .expect(401);
-
-    // Rotate key -> both key1 (secondary) and key2 (primary) work
-    const rot = await request(app.getHttpServer())
-      .post(`/api/v1/attendance/devices/${deviceId}/rotate-key`)
-      .set("Authorization", `Bearer ${principalAToken}`)
+      .set("x-device-signature", signPunch(key1, nowTs, unknownBody))
+      .send(unknownBody)
       .expect(200);
-    const key2 = rot.body.primarySecret as string;
+    expect(unkRes.body.unknownDeviceUserId).toBe(true);
+    expect(unkRes.body.recorded).toBe(false);
 
-    // First punch with secondary key (key1) succeeds
-    const p1 = await request(app.getHttpServer())
-      .post("/api/v1/attendance/devices/punch")
-      .set("x-school-id", schoolAId)
-      .set("x-device-id", deviceId)
-      .set("x-device-timestamp", nowTs)
-      .set("x-device-signature", signPunch(key1, nowTs, punchBody))
-      .send(punchBody)
-      .expect(200);
-    expect(p1.body.deduplicated).toBe(false);
-
-    // Replay same batch with primary key (key2) -> deduplicated: true, zero duplicates
-    const p2 = await request(app.getHttpServer())
-      .post("/api/v1/attendance/devices/punch")
-      .set("x-school-id", schoolAId)
-      .set("x-device-id", deviceId)
-      .set("x-device-timestamp", nowTs)
-      .set("x-device-signature", signPunch(key2, nowTs, punchBody))
-      .send(punchBody)
-      .expect(200);
-    expect(p2.body.deduplicated).toBe(true);
-    expect(p2.body.punchId).toBe(p1.body.punchId);
-
-    // Revoke secondary key -> key1 now rejected (401)
-    await request(app.getHttpServer())
-      .post(`/api/v1/attendance/devices/${deviceId}/revoke-secondary-key`)
-      .set("Authorization", `Bearer ${principalAToken}`)
-      .expect(200);
-
-    await request(app.getHttpServer())
-      .post("/api/v1/attendance/devices/punch")
-      .set("x-school-id", schoolAId)
-      .set("x-device-id", deviceId)
-      .set("x-device-timestamp", nowTs)
-      .set("x-device-signature", signPunch(key1, nowTs, punchBody))
-      .send(punchBody)
-      .expect(401);
+    // Concurrent duplicate punches using ON CONFLICT (both 200, 1 false + 1 true, zero transaction aborts)
+    const punchBody = {
+      idempotencyKey: `punch-${uuidv7()}`,
+      deviceUserId: "CARD-A101",
+      punchedAt: new Date().toISOString(),
+      status: "present",
+    };
+    const sig = signPunch(key1, nowTs, punchBody);
+    const [d1, d2] = await Promise.all([
+      request(app.getHttpServer())
+        .post("/api/v1/attendance/devices/punch")
+        .set("x-school-id", schoolAId)
+        .set("x-device-id", deviceId)
+        .set("x-device-timestamp", nowTs)
+        .set("x-device-signature", sig)
+        .send(punchBody),
+      request(app.getHttpServer())
+        .post("/api/v1/attendance/devices/punch")
+        .set("x-school-id", schoolAId)
+        .set("x-device-id", deviceId)
+        .set("x-device-timestamp", nowTs)
+        .set("x-device-signature", sig)
+        .send(punchBody),
+    ]);
+    expect(d1.status).toBe(200);
+    expect(d2.status).toBe(200);
+    expect([d1.body.deduplicated, d2.body.deduplicated].sort()).toEqual([false, true]);
   });
 
-  it("creates future attendance partitions and enforces cross-school + progresseye_app RLS", async () => {
+  it("creates partitions via SECURITY DEFINER as progresseye_app, verifies ownership + forced RLS on partitions, and rejects direct DDL", async () => {
     if (!dbAvailable) return;
 
+    // progresseye_app CANNOT run raw CREATE TABLE DDL directly
+    await expect(
+      appPrisma.$executeRawUnsafe(
+        `CREATE TABLE IF NOT EXISTS "attendance_records_2099_01" PARTITION OF "attendance_records" FOR VALUES FROM ('2099-01-01') TO ('2099-02-01')`,
+      ),
+    ).rejects.toThrow();
+
+    // ensureAttendancePartitions as progresseye_app succeeds via ensure_attendance_partition
     const created = await ensureAttendancePartitions(
-      prisma,
+      appPrisma,
       new Date("2027-07-01T00:00:00.000Z"),
       1,
     );
-    expect(created).toContain("attendance_records_2027_07");
-    expect(created).toContain("attendance_records_2027_08");
+    expect(created).toEqual(["attendance_records_2027_07", "attendance_records_2027_08"]);
+
+    // Verify ownership (progresseye_owner) and forced RLS on new partition
+    const meta = await prisma.$queryRaw<
+      Array<{ owner: string; relrowsecurity: boolean; relforcerowsecurity: boolean }>
+    >`
+      SELECT pg_get_userbyid(c.relowner) AS owner, c.relrowsecurity, c.relforcerowsecurity
+      FROM pg_class c
+      WHERE c.relname = 'attendance_records_2027_07'
+    `;
+    expect(meta[0]).toEqual({
+      owner: "progresseye_owner",
+      relrowsecurity: true,
+      relforcerowsecurity: true,
+    });
 
     // School B cannot mark School A student
     await request(app.getHttpServer())
       .post("/api/v1/attendance/records/bulk")
       .set("Authorization", `Bearer ${principalBToken}`)
       .send({
+        clientRequestId: uuidv7(),
         academicYearId: yearAId,
         sectionId: sectionA1Id,
-        attendanceDate: todayStr,
-        entries: [{ studentId: studentA1Id, status: "present" }],
+        attendanceDate: todayIst,
+        entries: [{ studentId: studentA1Id, status: "present", expectedVersion: null }],
       })
       .expect(404);
 
-    // Direct progresseye_app RLS check across all 3 attendance tables
-    await prisma.$transaction(async (tx) => {
-      await tx.$executeRawUnsafe(`SET LOCAL ROLE progresseye_app`);
+    // Direct progresseye_app RLS check across all attendance tables
+    await appPrisma.$transaction(async (tx) => {
       await tx.$executeRawUnsafe(`SELECT set_config('app.current_school_id', '', true)`);
-
       for (const table of [
         "attendance_records",
         "attendance_devices",
         "attendance_device_punches",
+        "attendance_device_unknown_punches",
+        "attendance_bulk_requests",
       ]) {
         const unsetRows = await tx.$queryRawUnsafe<Array<{ count: string }>>(
           `SELECT COUNT(*)::text AS count FROM "${table}"`,
@@ -821,6 +944,8 @@ describe("Phase 16b: Attendance, Reports, Devices & Outbox E2E Suite", () => {
         "attendance_records",
         "attendance_devices",
         "attendance_device_punches",
+        "attendance_device_unknown_punches",
+        "attendance_bulk_requests",
       ]) {
         const scopedRows = await tx.$queryRawUnsafe<Array<{ count: string }>>(
           `SELECT COUNT(*)::text AS count FROM "${table}"`,

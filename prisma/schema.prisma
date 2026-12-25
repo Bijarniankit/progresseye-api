@@ -79,6 +79,8 @@ model School {
   attendanceRecords   AttendanceRecord[]
   attendanceDevices   AttendanceDevice[]
   attendancePunches   AttendanceDevicePunch[]
+  attendanceUnknownPunches AttendanceDeviceUnknownPunch[]
+  attendanceBulkRequests AttendanceBulkRequest[]
 
   @@map("schools")
 }
@@ -290,6 +292,7 @@ model OutboxEvent {
   id          String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   schoolId    String    @map("school_id") @db.Uuid
   eventType   String    @map("event_type")
+  dedupeKey   String?   @map("dedupe_key")
   payload     Json
   status      String    @default("PENDING")
   retryCount  Int       @default(0) @map("retry_count")
@@ -702,6 +705,7 @@ model Student {
   photoThumbKey   String?   @map("photo_thumb_key")
   photoStatus     String    @default("none") @map("photo_status")
   importHmac      String?   @map("import_hmac")
+  deviceCardId    String?   @map("device_card_id")
   createdAt       DateTime  @default(now()) @map("created_at")
   updatedAt       DateTime  @updatedAt @map("updated_at")
   deletedAt       DateTime? @map("deleted_at")
@@ -1049,6 +1053,7 @@ model AttendanceRecord {
   markedByUserId String?  @map("marked_by_user_id") @db.Uuid
   overrideReason String?  @map("override_reason")
   remarks        String?
+  version        Int      @default(1)
   createdAt      DateTime @default(now()) @map("created_at")
   updatedAt      DateTime @updatedAt @map("updated_at")
 
@@ -1083,6 +1088,7 @@ model AttendanceDevice {
 
   school  School                  @relation(fields: [schoolId], references: [id], onDelete: Cascade)
   punches AttendanceDevicePunch[]
+  unknownPunches AttendanceDeviceUnknownPunch[]
 
   @@unique([schoolId, id])
   @@index([schoolId])
@@ -1110,6 +1116,46 @@ model AttendanceDevicePunch {
   @@unique([schoolId, deviceId, idempotencyKey])
   @@index([schoolId, attendanceDate])
   @@map("attendance_device_punches")
+}
+
+// ---------------------------------------------------------
+// 39. Attendance Device Unknown Punches (Phase 16b)
+// ---------------------------------------------------------
+model AttendanceDeviceUnknownPunch {
+  id             String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  schoolId       String   @map("school_id") @db.Uuid
+  deviceId       String   @map("device_id") @db.Uuid
+  idempotencyKey String   @map("idempotency_key")
+  deviceUserId   String   @map("device_user_id")
+  punchedAt      DateTime @map("punched_at")
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  school School           @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  device AttendanceDevice @relation(fields: [schoolId, deviceId], references: [schoolId, id], onDelete: Restrict)
+
+  @@unique([schoolId, deviceId, idempotencyKey])
+  @@index([schoolId, createdAt])
+  @@map("attendance_device_unknown_punches")
+}
+
+// ---------------------------------------------------------
+// 40. Attendance Bulk Request Idempotency (Phase 16b)
+// ---------------------------------------------------------
+model AttendanceBulkRequest {
+  id                String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  schoolId          String   @map("school_id") @db.Uuid
+  clientRequestId   String   @map("client_request_id") @db.Uuid
+  sectionId         String   @map("section_id") @db.Uuid
+  attendanceDate    DateTime @map("attendance_date") @db.Date
+  periodId          String?  @map("period_id") @db.Uuid
+  markedCount       Int      @map("marked_count")
+  absentOutboxCount Int      @map("absent_outbox_count")
+  createdAt         DateTime @default(now()) @map("created_at")
+
+  school School @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+
+  @@unique([schoolId, clientRequestId])
+  @@map("attendance_bulk_requests")
 }
 
 

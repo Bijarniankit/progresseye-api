@@ -37,10 +37,12 @@ export class UpdateAttendanceSettingsDto extends createZodDto(UpdateAttendanceSe
 export const AttendanceEntryInputSchema = z.object({
   studentId: z.string().uuid("Valid student UUID is required"),
   status: AttendanceStatusEnum,
+  expectedVersion: z.number().int().min(1).nullable(),
   remarks: z.string().trim().max(250).nullable().optional(),
 });
 
 export const BulkMarkAttendanceSchema = z.object({
+  clientRequestId: z.string().uuid("Valid clientRequestId UUID is required"),
   academicYearId: z.string().uuid("Valid academic year UUID is required"),
   sectionId: z.string().uuid("Valid section UUID is required"),
   attendanceDate: DateOnlySchema,
@@ -65,12 +67,14 @@ export const AttendanceRecordResponseSchema = z.object({
   markedByUserId: z.string().uuid().nullable(),
   overrideReason: z.string().nullable(),
   remarks: z.string().nullable(),
+  version: z.number().int(),
   createdAt: z.string(),
   updatedAt: z.string(),
 });
 export class AttendanceRecordResponseDto extends createZodDto(AttendanceRecordResponseSchema) {}
 
 export const BulkMarkAttendanceResponseSchema = z.object({
+  deduplicated: z.boolean(),
   markedCount: z.number().int(),
   absentOutboxCount: z.number().int(),
   records: z.array(AttendanceRecordResponseSchema),
@@ -188,17 +192,19 @@ export class CreateAttendanceDeviceResponseDto extends createZodDto(
 
 export const DevicePunchSchema = z.object({
   idempotencyKey: z.string().trim().min(4).max(120),
-  admissionNumber: z.string().trim().min(1).max(60),
+  deviceUserId: z.string().trim().min(1).max(80),
   punchedAt: z.string().datetime({ offset: true }),
-  status: z.enum(["present", "late"]).default("present"),
+  status: z.literal("present").default("present"),
 });
 export class DevicePunchDto extends createZodDto(DevicePunchSchema) {}
 
 export const DevicePunchResponseSchema = z.object({
   deduplicated: z.boolean(),
-  punchId: z.string().uuid(),
-  studentId: z.string().uuid(),
-  attendanceDate: z.string(),
-  status: z.enum(["present", "late"]),
+  recorded: z.boolean(),
+  unknownDeviceUserId: z.boolean(),
+  punchId: z.string().uuid().nullable(),
+  studentId: z.string().uuid().nullable(),
+  attendanceDate: z.string().nullable(),
+  status: z.literal("present").nullable(),
 });
 export class DevicePunchResponseDto extends createZodDto(DevicePunchResponseSchema) {}

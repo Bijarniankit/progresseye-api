@@ -286,6 +286,11 @@ Deferred maintenance chores and dependency upgrades scheduled for execution at t
 - **Checklist Item**:
   - Add an audited admin endpoint (and UI control) to associate an existing unlinked `staff_profiles` record with an existing `users` account in the same school, checking that neither side is already linked.
 
+### 52. Asynchronous Worker Export for Large Attendance Reports
+- **Context**: In Phase 16b, `GET /api/v1/attendance/reports/export` generates monthly CSV/XLSX exports synchronously for a school or section. For very large multi-month or multi-thousand-student exports, synchronous generation can exceed HTTP request timeouts or memory budgets.
+- **Checklist Item**:
+  - Move large attendance exports to an asynchronous BullMQ worker job (`attendance-export`) that streams CSV/XLSX into private S3 storage and serves a short-lived signed download URL, matching the Phase 15c export pattern.
+
 
 
 

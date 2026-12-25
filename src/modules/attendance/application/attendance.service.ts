@@ -1,12 +1,13 @@
 import * as crypto from "node:crypto";
 import {
   BadRequestException,
+  ConflictException,
   ForbiddenException,
   Injectable,
   NotFoundException,
   UnauthorizedException,
 } from "@nestjs/common";
-import { Prisma } from "@prisma/client";
+import type { Prisma } from "@prisma/client";
 import { ErrorCode } from "../../../common/errors/error-codes.enum";
 import { AppConfigService } from "../../../config/config.service";
 import { PrismaService } from "../../../infra/prisma/prisma.service";
@@ -57,8 +58,8 @@ function getIsoDayOfWeek(dateOnly: string): number {
   return day === 0 ? 7 : day;
 }
 
-function getTodayDateOnly(): string {
-  return new Date().toISOString().slice(0, 10);
+export function getTodayIstDateOnly(): string {
+  return new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" }).format(new Date());
 }
 
 function monthRange(month: string): { start: Date; end: Date } {
@@ -78,7 +79,7 @@ export class AttendanceService {
   ) {}
 
   private getDeviceMasterSecret(): string {
-    return this.config.get("AUTH_GRACE_ENC_KEY");
+    return this.config.get("DEVICE_KEY_ENC_KEY");
   }
 
   // =========================================================
@@ -206,6 +207,83 @@ export class AttendanceService {
     return allowed;
   }
 
+  private async assertTeacherCanMark(
+    tx: Prisma.TransactionClient,
+    schoolId: string,
+    actorUserId: string,
+    attendanceMode: "daily" | "period",
+    sectionId: string,
+    classTeacherUserId: string | null,
+    attendanceDateStr: string,
+    periodId: string | null,
+  ): Promise<void> {
+    const targetDate = parseDateOnly(attendanceDateStr);
+    const dayOfWeek = getIsoDayOfWeek(attendanceDateStr);
+    const ownStaff = await tx.staffProfile.findFirst({
+      where: { schoolId, userId: actorUserId, deletedAt: null },
+      select: { id: true },
+    });
+
+    if (attendanceMode === "daily") {
+      if (classTeacherUserId === actorUserId) {
+        return;
+      }
+      if (ownStaff) {
+        const sub = await tx.timetableSubstitution.findFirst({
+          where: {
+            schoolId,
+            substituteStaffId: ownStaff.id,
+            status: "assigned",
+            substituteDate: targetDate,
+            slot: { sectionId, deletedAt: null },
+          },
+          select: { id: true },
+        });
+        if (sub) return;
+      }
+      throw new ForbiddenException({
+        code: ErrorCode.FORBIDDEN,
+        message: "Only the class teacher or an assigned substitute can mark daily attendance",
+      });
+    }
+
+    // Period mode: ONLY that period's slot teacher or that period's substitute
+    if (ownStaff && periodId) {
+      const slot = await tx.timetableSlot.findFirst({
+        where: {
+          schoolId,
+          sectionId,
+          periodId,
+          teacherStaffId: ownStaff.id,
+          dayOfWeek,
+          effectiveFrom: { lte: targetDate },
+          effectiveTo: { gte: targetDate },
+          deletedAt: null,
+        },
+        select: { id: true },
+      });
+      if (slot) return;
+
+      const sub = await tx.timetableSubstitution.findFirst({
+        where: {
+          schoolId,
+          substituteStaffId: ownStaff.id,
+          periodId,
+          status: "assigned",
+          substituteDate: targetDate,
+          slot: { sectionId, deletedAt: null },
+        },
+        select: { id: true },
+      });
+      if (sub) return;
+    }
+
+    throw new ForbiddenException({
+      code: ErrorCode.FORBIDDEN,
+      message: "Only this period's assigned teacher or substitute can mark period attendance",
+    });
+  }
+
   private async resolveReadScope(
     tx: Prisma.TransactionClient,
     schoolId: string,
@@ -237,7 +315,7 @@ export class AttendanceService {
         tx,
         schoolId,
         actorUserId,
-        targetDateStr ?? getTodayDateOnly(),
+        targetDateStr ?? getTodayIstDateOnly(),
         academicYearId,
       );
       return {
@@ -294,7 +372,7 @@ export class AttendanceService {
   }
 
   // =========================================================
-  // Bulk Marking & Outbox
+  // Bulk Marking, Versioning, Idempotency & Outbox
   // =========================================================
 
   async bulkMark(
@@ -303,7 +381,14 @@ export class AttendanceService {
     permissions: string[],
     dto: BulkMarkAttendanceDto,
   ): Promise<BulkMarkAttendanceResponseDto> {
-    const todayStr = getTodayDateOnly();
+    const todayIst = getTodayIstDateOnly();
+    if (dto.attendanceDate > todayIst) {
+      throw new BadRequestException({
+        code: ErrorCode.VALIDATION_ERROR,
+        message: "Cannot mark or edit attendance for a future date",
+      });
+    }
+
     const attendanceDate = parseDateOnly(dto.attendanceDate);
 
     return this.prisma.withTenant(schoolId, async (tx) => {
@@ -318,7 +403,7 @@ export class AttendanceService {
         }),
         tx.section.findFirst({
           where: { id: dto.sectionId, schoolId, deletedAt: null },
-          select: { id: true, academicYearId: true },
+          select: { id: true, academicYearId: true, classTeacherUserId: true },
         }),
         tx.userRole.findMany({
           where: { schoolId, userId: actorUserId, role: { deletedAt: null } },
@@ -342,14 +427,14 @@ export class AttendanceService {
         });
       }
 
-      // Single source of truth: school.attendanceMode
-      if (school.attendanceMode === "daily" && dto.periodId) {
+      const mode = school.attendanceMode as "daily" | "period";
+      if (mode === "daily" && dto.periodId) {
         throw new BadRequestException({
           code: ErrorCode.VALIDATION_ERROR,
           message: "periodId must not be provided when school attendance_mode is 'daily'",
         });
       }
-      if (school.attendanceMode === "period") {
+      if (mode === "period") {
         if (!dto.periodId) {
           throw new BadRequestException({
             code: ErrorCode.VALIDATION_ERROR,
@@ -374,12 +459,13 @@ export class AttendanceService {
         }
       }
 
+      const periodId = mode === "period" ? (dto.periodId ?? null) : null;
       const roleSlugs = userRoles.map((r) => r.role.slug);
       const hasOverride =
         roleSlugs.includes("principal") || permissions.includes("attendance.override.manage");
 
       if (!hasOverride) {
-        if (dto.attendanceDate !== todayStr) {
+        if (dto.attendanceDate !== todayIst) {
           throw new ForbiddenException({
             code: ErrorCode.FORBIDDEN,
             message: "Teachers can only mark or edit attendance for today",
@@ -391,35 +477,40 @@ export class AttendanceService {
             message: "Your role is not permitted to mark attendance",
           });
         }
-        const allowedSections = await this.resolveTeacherAllowedSectionsForDate(
+        await this.assertTeacherCanMark(
           tx,
           schoolId,
           actorUserId,
+          mode,
+          dto.sectionId,
+          section.classTeacherUserId,
           dto.attendanceDate,
-          dto.academicYearId,
+          periodId,
         );
-        if (!allowedSections.has(dto.sectionId)) {
-          throw new ForbiddenException({
-            code: ErrorCode.FORBIDDEN,
-            message: "You are not assigned or substituting for this section on this date",
-          });
-        }
-      } else if (dto.attendanceDate !== todayStr) {
+      } else if (dto.attendanceDate !== todayIst) {
         if (!dto.overrideReason || dto.overrideReason.trim().length < 3) {
           throw new BadRequestException({
             code: ErrorCode.VALIDATION_ERROR,
-            message: "overrideReason is required when editing past or future attendance",
+            message: "overrideReason is required when editing past attendance",
           });
         }
       }
 
-      // Deduplicate entries by studentId (last wins) and verify active enrollments
-      const entryMap = new Map<string, { status: string; remarks: string | null }>();
+      // Deduplicate entries by studentId (last wins) and sort deterministically for lock ordering
+      const entryMap = new Map<
+        string,
+        { status: string; expectedVersion: number | null; remarks: string | null }
+      >();
       for (const e of dto.entries) {
-        entryMap.set(e.studentId, { status: e.status, remarks: e.remarks ?? null });
+        entryMap.set(e.studentId, {
+          status: e.status,
+          expectedVersion: e.expectedVersion,
+          remarks: e.remarks ?? null,
+        });
       }
-      const studentIds = [...entryMap.keys()];
+      const studentIds = [...entryMap.keys()].sort();
 
+      // Verify active enrollments
       const enrollments = await tx.enrollment.findMany({
         where: {
           schoolId,
@@ -440,85 +531,226 @@ export class AttendanceService {
         });
       }
 
-      const periodId = school.attendanceMode === "period" ? (dto.periodId ?? null) : null;
+      // Idempotency via clientRequestId (ON CONFLICT DO NOTHING)
+      const insertedReq = await tx.$queryRaw<Array<{ id: string }>>`
+        INSERT INTO attendance_bulk_requests (
+          id, school_id, client_request_id, section_id, attendance_date, period_id,
+          marked_count, absent_outbox_count, created_at
+        )
+        VALUES (
+          gen_random_uuid(), ${schoolId}::uuid, ${dto.clientRequestId}::uuid,
+          ${dto.sectionId}::uuid, ${attendanceDate}::date, ${periodId}::uuid,
+          ${studentIds.length}, 0, NOW()
+        )
+        ON CONFLICT (school_id, client_request_id) DO NOTHING
+        RETURNING id
+      `;
+
+      if (insertedReq.length === 0 || !insertedReq[0]) {
+        const existingReq = await tx.attendanceBulkRequest.findFirstOrThrow({
+          where: { schoolId, clientRequestId: dto.clientRequestId },
+        });
+        const existingRecords = await tx.attendanceRecord.findMany({
+          where: {
+            schoolId,
+            sectionId: dto.sectionId,
+            attendanceDate,
+            periodId,
+            studentId: { in: studentIds },
+          },
+          include: {
+            student: { select: { admissionNumber: true, firstName: true, lastName: true } },
+          },
+          orderBy: { student: { admissionNumber: "asc" } },
+        });
+        return {
+          deduplicated: true,
+          markedCount: existingReq.markedCount,
+          absentOutboxCount: 0,
+          records: existingRecords.map((r) => this.mapRecordRow(r)),
+        };
+      }
+
+      // Lock existing attendance_records rows for these students in sorted order
+      const existingLocked =
+        periodId === null
+          ? await tx.$queryRaw<
+              Array<{ id: string; student_id: string; version: number; status: string }>
+            >`
+              SELECT id, student_id, version, status
+              FROM attendance_records
+              WHERE school_id = ${schoolId}::uuid
+                AND attendance_date = ${attendanceDate}::date
+                AND period_id IS NULL
+                AND student_id = ANY(${studentIds}::uuid[])
+              ORDER BY student_id ASC
+              FOR UPDATE
+            `
+          : await tx.$queryRaw<
+              Array<{ id: string; student_id: string; version: number; status: string }>
+            >`
+              SELECT id, student_id, version, status
+              FROM attendance_records
+              WHERE school_id = ${schoolId}::uuid
+                AND attendance_date = ${attendanceDate}::date
+                AND period_id = ${periodId}::uuid
+                AND student_id = ANY(${studentIds}::uuid[])
+              ORDER BY student_id ASC
+              FOR UPDATE
+            `;
+
+      const existingByStudent = new Map(existingLocked.map((r) => [r.student_id, r]));
+
+      // Check expectedVersion per student (null = unmarked)
+      for (const studentId of studentIds) {
+        const entry = entryMap.get(studentId)!;
+        const current = existingByStudent.get(studentId);
+        if (entry.expectedVersion === null) {
+          if (current) {
+            throw new ConflictException({
+              code: ErrorCode.CONFLICT,
+              message: "Attendance record already exists for one or more students (stale version)",
+            });
+          }
+        } else if (!current || current.version !== entry.expectedVersion) {
+          throw new ConflictException({
+            code: ErrorCode.CONFLICT,
+            message: "Attendance record was modified concurrently (stale version)",
+          });
+        }
+      }
+
       const overrideReason =
-        hasOverride && dto.attendanceDate !== todayStr
+        hasOverride && dto.attendanceDate !== todayIst
           ? (dto.overrideReason?.trim() ?? null)
           : null;
-
       let absentOutboxCount = 0;
 
-      for (const [studentId, val] of entryMap.entries()) {
-        if (periodId === null) {
+      for (const studentId of studentIds) {
+        const val = entryMap.get(studentId)!;
+        const current = existingByStudent.get(studentId);
+
+        if (!current) {
           await tx.$executeRaw`
             INSERT INTO attendance_records (
               id, school_id, academic_year_id, section_id, student_id, period_id,
               attendance_date, status, source, marked_by_user_id, override_reason, remarks,
-              created_at, updated_at
-            )
-            VALUES (
-              gen_random_uuid(), ${schoolId}::uuid, ${dto.academicYearId}::uuid, ${dto.sectionId}::uuid,
-              ${studentId}::uuid, NULL, ${attendanceDate}::date, ${val.status}, 'manual',
-              ${actorUserId}::uuid, ${overrideReason}, ${val.remarks}, NOW(), NOW()
-            )
-            ON CONFLICT (school_id, student_id, attendance_date) WHERE period_id IS NULL
-            DO UPDATE SET
-              status = EXCLUDED.status,
-              source = 'manual',
-              marked_by_user_id = EXCLUDED.marked_by_user_id,
-              override_reason = EXCLUDED.override_reason,
-              remarks = EXCLUDED.remarks,
-              updated_at = NOW()
-          `;
-        } else {
-          await tx.$executeRaw`
-            INSERT INTO attendance_records (
-              id, school_id, academic_year_id, section_id, student_id, period_id,
-              attendance_date, status, source, marked_by_user_id, override_reason, remarks,
-              created_at, updated_at
+              version, created_at, updated_at
             )
             VALUES (
               gen_random_uuid(), ${schoolId}::uuid, ${dto.academicYearId}::uuid, ${dto.sectionId}::uuid,
               ${studentId}::uuid, ${periodId}::uuid, ${attendanceDate}::date, ${val.status}, 'manual',
-              ${actorUserId}::uuid, ${overrideReason}, ${val.remarks}, NOW(), NOW()
+              ${actorUserId}::uuid, ${overrideReason}, ${val.remarks}, 1, NOW(), NOW()
             )
-            ON CONFLICT (school_id, student_id, attendance_date, period_id) WHERE period_id IS NOT NULL
-            DO UPDATE SET
-              status = EXCLUDED.status,
-              source = 'manual',
-              marked_by_user_id = EXCLUDED.marked_by_user_id,
-              override_reason = EXCLUDED.override_reason,
-              remarks = EXCLUDED.remarks,
-              updated_at = NOW()
+          `;
+        } else {
+          await tx.$executeRaw`
+            UPDATE attendance_records
+            SET status = ${val.status},
+                source = 'manual',
+                marked_by_user_id = ${actorUserId}::uuid,
+                override_reason = ${overrideReason},
+                remarks = ${val.remarks},
+                version = version + 1,
+                updated_at = NOW()
+            WHERE school_id = ${schoolId}::uuid
+              AND id = ${current.id}::uuid
+              AND attendance_date = ${attendanceDate}::date
           `;
         }
 
+        // One absence event per student per day; cancel or correct when mark changes
+        const absentDedupeKey = `absent:${studentId}:${dto.attendanceDate}`;
         if (val.status === "absent") {
-          await tx.outboxEvent.create({
-            data: {
+          const existingAbsent = await tx.outboxEvent.findFirst({
+            where: {
               schoolId,
-              eventType: "ATTENDANCE.STUDENT_ABSENT",
-              payload: {
+              dedupeKey: absentDedupeKey,
+              status: { in: ["PENDING", "PROCESSED"] },
+            },
+            select: { id: true },
+          });
+          if (!existingAbsent) {
+            await tx.outboxEvent.create({
+              data: {
                 schoolId,
-                studentId,
-                sectionId: dto.sectionId,
-                academicYearId: dto.academicYearId,
-                attendanceDate: dto.attendanceDate,
-                periodId,
+                eventType: "ATTENDANCE.STUDENT_ABSENT",
+                dedupeKey: absentDedupeKey,
+                payload: {
+                  schoolId,
+                  studentId,
+                  sectionId: dto.sectionId,
+                  academicYearId: dto.academicYearId,
+                  attendanceDate: dto.attendanceDate,
+                  periodId,
+                },
+                status: "PENDING",
               },
+            });
+            absentOutboxCount += 1;
+          }
+        } else {
+          await tx.outboxEvent.updateMany({
+            where: {
+              schoolId,
+              dedupeKey: absentDedupeKey,
               status: "PENDING",
             },
+            data: { status: "CANCELLED" },
           });
-          absentOutboxCount += 1;
+
+          const processedAbsent = await tx.outboxEvent.findFirst({
+            where: {
+              schoolId,
+              dedupeKey: absentDedupeKey,
+              status: "PROCESSED",
+            },
+            select: { id: true },
+          });
+          if (processedAbsent) {
+            const correctedKey = `corrected:${studentId}:${dto.attendanceDate}`;
+            const existingCorrected = await tx.outboxEvent.findFirst({
+              where: {
+                schoolId,
+                dedupeKey: correctedKey,
+                status: { in: ["PENDING", "PROCESSED"] },
+              },
+              select: { id: true },
+            });
+            if (!existingCorrected) {
+              await tx.outboxEvent.create({
+                data: {
+                  schoolId,
+                  eventType: "ATTENDANCE.STUDENT_ABSENCE_CORRECTED",
+                  dedupeKey: correctedKey,
+                  payload: {
+                    schoolId,
+                    studentId,
+                    sectionId: dto.sectionId,
+                    academicYearId: dto.academicYearId,
+                    attendanceDate: dto.attendanceDate,
+                    newStatus: val.status,
+                  },
+                  status: "PENDING",
+                },
+              });
+            }
+          }
         }
       }
 
+      await tx.attendanceBulkRequest.update({
+        where: { id: insertedReq[0].id },
+        data: { absentOutboxCount },
+      });
+
+      // Keep free-text overrideReason out of audit payload
       await tx.auditLog.create({
         data: {
           schoolId,
           userId: actorUserId,
           action:
-            hasOverride && dto.attendanceDate !== todayStr
+            hasOverride && dto.attendanceDate !== todayIst
               ? "ATTENDANCE.OVERRIDE_MARK"
               : "ATTENDANCE.MARK_BULK",
           resource: "ATTENDANCE_RECORD",
@@ -530,7 +762,7 @@ export class AttendanceService {
             periodId,
             markedCount: studentIds.length,
             absentOutboxCount,
-            ...(overrideReason ? { overrideReason } : {}),
+            hasOverrideReason: overrideReason !== null,
           },
         },
       });
@@ -552,28 +784,51 @@ export class AttendanceService {
       });
 
       return {
+        deduplicated: false,
         markedCount: savedRows.length,
         absentOutboxCount,
-        records: savedRows.map((r) => ({
-          id: r.id,
-          schoolId: r.schoolId,
-          academicYearId: r.academicYearId,
-          sectionId: r.sectionId,
-          studentId: r.studentId,
-          admissionNumber: r.student.admissionNumber,
-          studentName: `${r.student.firstName} ${r.student.lastName}`.trim(),
-          periodId: r.periodId,
-          attendanceDate: toDateOnlyString(r.attendanceDate),
-          status: r.status as AttendanceRecordResponseDto["status"],
-          source: r.source as AttendanceRecordResponseDto["source"],
-          markedByUserId: r.markedByUserId,
-          overrideReason: r.overrideReason,
-          remarks: r.remarks,
-          createdAt: r.createdAt.toISOString(),
-          updatedAt: r.updatedAt.toISOString(),
-        })),
+        records: savedRows.map((r) => this.mapRecordRow(r)),
       };
     });
+  }
+
+  private mapRecordRow(r: {
+    id: string;
+    schoolId: string;
+    academicYearId: string;
+    sectionId: string;
+    studentId: string;
+    periodId: string | null;
+    attendanceDate: Date;
+    status: string;
+    source: string;
+    markedByUserId: string | null;
+    overrideReason: string | null;
+    remarks: string | null;
+    version: number;
+    createdAt: Date;
+    updatedAt: Date;
+    student: { admissionNumber: string; firstName: string; lastName: string };
+  }): AttendanceRecordResponseDto {
+    return {
+      id: r.id,
+      schoolId: r.schoolId,
+      academicYearId: r.academicYearId,
+      sectionId: r.sectionId,
+      studentId: r.studentId,
+      admissionNumber: r.student.admissionNumber,
+      studentName: `${r.student.firstName} ${r.student.lastName}`.trim(),
+      periodId: r.periodId,
+      attendanceDate: toDateOnlyString(r.attendanceDate),
+      status: r.status as AttendanceRecordResponseDto["status"],
+      source: r.source as AttendanceRecordResponseDto["source"],
+      markedByUserId: r.markedByUserId,
+      overrideReason: r.overrideReason,
+      remarks: r.remarks,
+      version: r.version,
+      createdAt: r.createdAt.toISOString(),
+      updatedAt: r.updatedAt.toISOString(),
+    };
   }
 
   // =========================================================
@@ -646,24 +901,7 @@ export class AttendanceService {
         orderBy: [{ attendanceDate: "desc" }, { student: { admissionNumber: "asc" } }],
       });
 
-      return rows.map((r) => ({
-        id: r.id,
-        schoolId: r.schoolId,
-        academicYearId: r.academicYearId,
-        sectionId: r.sectionId,
-        studentId: r.studentId,
-        admissionNumber: r.student.admissionNumber,
-        studentName: `${r.student.firstName} ${r.student.lastName}`.trim(),
-        periodId: r.periodId,
-        attendanceDate: toDateOnlyString(r.attendanceDate),
-        status: r.status as AttendanceRecordResponseDto["status"],
-        source: r.source as AttendanceRecordResponseDto["source"],
-        markedByUserId: r.markedByUserId,
-        overrideReason: r.overrideReason,
-        remarks: r.remarks,
-        createdAt: r.createdAt.toISOString(),
-        updatedAt: r.updatedAt.toISOString(),
-      }));
+      return rows.map((r) => this.mapRecordRow(r));
     });
   }
 
@@ -1251,37 +1489,42 @@ export class AttendanceService {
         data: { lastSeenAt: new Date() },
       });
 
-      const existingPunch = await tx.attendanceDevicePunch.findFirst({
-        where: {
-          schoolId: schoolIdHeader,
-          deviceId: device.id,
-          idempotencyKey: dto.idempotencyKey,
-        },
-      });
-      if (existingPunch) {
-        return {
-          deduplicated: true,
-          punchId: existingPunch.id,
-          studentId: existingPunch.studentId,
-          attendanceDate: toDateOnlyString(existingPunch.attendanceDate),
-          status: existingPunch.status as "present" | "late",
-        };
-      }
-
+      const punchedAt = new Date(dto.punchedAt);
       const student = await tx.student.findFirst({
         where: {
           schoolId: schoolIdHeader,
-          admissionNumber: dto.admissionNumber,
+          deviceCardId: dto.deviceUserId,
           deletedAt: null,
         },
         select: { id: true },
       });
+
       if (!student) {
-        throw new NotFoundException("Student not found for admissionNumber");
+        const insertedUnknown = await tx.$queryRaw<Array<{ id: string }>>`
+          INSERT INTO attendance_device_unknown_punches (
+            id, school_id, device_id, idempotency_key, device_user_id, punched_at, created_at
+          )
+          VALUES (
+            gen_random_uuid(), ${schoolIdHeader}::uuid, ${device.id}::uuid,
+            ${dto.idempotencyKey}, ${dto.deviceUserId}, ${punchedAt}::timestamp, NOW()
+          )
+          ON CONFLICT (school_id, device_id, idempotency_key) DO NOTHING
+          RETURNING id
+        `;
+        return {
+          deduplicated: insertedUnknown.length === 0,
+          recorded: false,
+          unknownDeviceUserId: true,
+          punchId: null,
+          studentId: null,
+          attendanceDate: null,
+          status: null,
+        };
       }
 
-      const punchedAt = new Date(dto.punchedAt);
-      const attendanceDateStr = toDateOnlyString(punchedAt);
+      const attendanceDateStr = new Intl.DateTimeFormat("en-CA", {
+        timeZone: "Asia/Kolkata",
+      }).format(punchedAt);
       const attendanceDate = parseDateOnly(attendanceDateStr);
 
       const enrollment = await tx.enrollment.findFirst({
@@ -1305,38 +1548,37 @@ export class AttendanceService {
         });
       }
 
-      let punchId: string;
-      try {
-        const createdPunch = await tx.attendanceDevicePunch.create({
-          data: {
+      // ON CONFLICT DO NOTHING avoids aborting the Postgres transaction on concurrent duplicates
+      const insertedPunch = await tx.$queryRaw<Array<{ id: string }>>`
+        INSERT INTO attendance_device_punches (
+          id, school_id, device_id, idempotency_key, student_id, punched_at, attendance_date, status, created_at
+        )
+        VALUES (
+          gen_random_uuid(), ${schoolIdHeader}::uuid, ${device.id}::uuid,
+          ${dto.idempotencyKey}, ${student.id}::uuid, ${punchedAt}::timestamp,
+          ${attendanceDate}::date, 'present', NOW()
+        )
+        ON CONFLICT (school_id, device_id, idempotency_key) DO NOTHING
+        RETURNING id
+      `;
+
+      if (insertedPunch.length === 0 || !insertedPunch[0]) {
+        const replay = await tx.attendanceDevicePunch.findFirstOrThrow({
+          where: {
             schoolId: schoolIdHeader,
             deviceId: device.id,
             idempotencyKey: dto.idempotencyKey,
-            studentId: student.id,
-            punchedAt,
-            attendanceDate,
-            status: dto.status,
           },
         });
-        punchId = createdPunch.id;
-      } catch (err) {
-        if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === "P2002") {
-          const replay = await tx.attendanceDevicePunch.findFirstOrThrow({
-            where: {
-              schoolId: schoolIdHeader,
-              deviceId: device.id,
-              idempotencyKey: dto.idempotencyKey,
-            },
-          });
-          return {
-            deduplicated: true,
-            punchId: replay.id,
-            studentId: replay.studentId,
-            attendanceDate: toDateOnlyString(replay.attendanceDate),
-            status: replay.status as "present" | "late",
-          };
-        }
-        throw err;
+        return {
+          deduplicated: true,
+          recorded: true,
+          unknownDeviceUserId: false,
+          punchId: replay.id,
+          studentId: replay.studentId,
+          attendanceDate: toDateOnlyString(replay.attendanceDate),
+          status: "present",
+        };
       }
 
       const authPeriod = await this.resolveAuthoritativePeriodFilter(
@@ -1349,12 +1591,12 @@ export class AttendanceService {
         await tx.$executeRaw`
           INSERT INTO attendance_records (
             id, school_id, academic_year_id, section_id, student_id, period_id,
-            attendance_date, status, source, marked_by_user_id, created_at, updated_at
+            attendance_date, status, source, marked_by_user_id, version, created_at, updated_at
           )
           VALUES (
             gen_random_uuid(), ${schoolIdHeader}::uuid, ${enrollment.academicYearId}::uuid,
             ${enrollment.sectionId}::uuid, ${student.id}::uuid, NULL,
-            ${attendanceDate}::date, ${dto.status}, 'device', NULL, NOW(), NOW()
+            ${attendanceDate}::date, 'present', 'device', NULL, 1, NOW(), NOW()
           )
           ON CONFLICT (school_id, student_id, attendance_date) WHERE period_id IS NULL
           DO NOTHING
@@ -1363,12 +1605,12 @@ export class AttendanceService {
         await tx.$executeRaw`
           INSERT INTO attendance_records (
             id, school_id, academic_year_id, section_id, student_id, period_id,
-            attendance_date, status, source, marked_by_user_id, created_at, updated_at
+            attendance_date, status, source, marked_by_user_id, version, created_at, updated_at
           )
           VALUES (
             gen_random_uuid(), ${schoolIdHeader}::uuid, ${enrollment.academicYearId}::uuid,
             ${enrollment.sectionId}::uuid, ${student.id}::uuid, ${authPeriod.periodId}::uuid,
-            ${attendanceDate}::date, ${dto.status}, 'device', NULL, NOW(), NOW()
+            ${attendanceDate}::date, 'present', 'device', NULL, 1, NOW(), NOW()
           )
           ON CONFLICT (school_id, student_id, attendance_date, period_id) WHERE period_id IS NOT NULL
           DO NOTHING
@@ -1377,10 +1619,12 @@ export class AttendanceService {
 
       return {
         deduplicated: false,
-        punchId,
+        recorded: true,
+        unknownDeviceUserId: false,
+        punchId: insertedPunch[0].id,
         studentId: student.id,
         attendanceDate: attendanceDateStr,
-        status: dto.status,
+        status: "present",
       };
     });
   }

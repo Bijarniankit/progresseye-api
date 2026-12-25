@@ -10179,6 +10179,12 @@
       "BulkMarkAttendanceDto": {
         "type": "object",
         "properties": {
+          "clientRequestId": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+            "x-nestjs_zod-uses-3-point-1-syntax": true
+          },
           "academicYearId": {
             "type": "string",
             "format": "uuid",
@@ -10244,6 +10250,18 @@
                     "leave"
                   ]
                 },
+                "expectedVersion": {
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 9007199254740991
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
                 "remarks": {
                   "anyOf": [
                     {
@@ -10258,13 +10276,15 @@
               },
               "required": [
                 "studentId",
-                "status"
+                "status",
+                "expectedVersion"
               ]
             },
             "x-nestjs_zod-uses-3-point-1-syntax": true
           }
         },
         "required": [
+          "clientRequestId",
           "academicYearId",
           "sectionId",
           "attendanceDate",
@@ -10274,6 +10294,10 @@
       "BulkMarkAttendanceResponseDto": {
         "type": "object",
         "properties": {
+          "deduplicated": {
+            "type": "boolean",
+            "x-nestjs_zod-uses-3-point-1-syntax": true
+          },
           "markedCount": {
             "type": "integer",
             "minimum": -9007199254740991,
@@ -10377,6 +10401,11 @@
                     "null"
                   ]
                 },
+                "version": {
+                  "type": "integer",
+                  "minimum": -9007199254740991,
+                  "maximum": 9007199254740991
+                },
                 "createdAt": {
                   "type": "string"
                 },
@@ -10399,6 +10428,7 @@
                 "markedByUserId",
                 "overrideReason",
                 "remarks",
+                "version",
                 "createdAt",
                 "updatedAt"
               ]
@@ -10407,6 +10437,7 @@
           }
         },
         "required": [
+          "deduplicated",
           "markedCount",
           "absentOutboxCount",
           "records"
@@ -10519,6 +10550,12 @@
               "type": "string"
             }
           },
+          "version": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991,
+            "x-nestjs_zod-uses-3-point-1-syntax": true
+          },
           "createdAt": {
             "type": "string",
             "x-nestjs_zod-uses-3-point-1-syntax": true
@@ -10543,6 +10580,7 @@
           "markedByUserId",
           "overrideReason",
           "remarks",
+          "version",
           "createdAt",
           "updatedAt"
         ]
@@ -10851,30 +10889,31 @@
           "idempotencyKey": {
             "type": "string",
             "minLength": 4,
-            "maxLength": 120
+            "maxLength": 120,
+            "x-nestjs_zod-uses-3-point-1-syntax": true
           },
-          "admissionNumber": {
+          "deviceUserId": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 60
+            "maxLength": 80,
+            "x-nestjs_zod-uses-3-point-1-syntax": true
           },
           "punchedAt": {
             "type": "string",
             "format": "date-time",
-            "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+            "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$",
+            "x-nestjs_zod-uses-3-point-1-syntax": true
           },
           "status": {
             "default": "present",
             "type": "string",
-            "enum": [
-              "present",
-              "late"
-            ]
+            "const": "present",
+            "x-nestjs_zod-uses-3-point-1-syntax": true
           }
         },
         "required": [
           "idempotencyKey",
-          "admissionNumber",
+          "deviceUserId",
           "punchedAt"
         ]
       },
@@ -10882,31 +10921,71 @@
         "type": "object",
         "properties": {
           "deduplicated": {
-            "type": "boolean"
+            "type": "boolean",
+            "x-nestjs_zod-uses-3-point-1-syntax": true
+          },
+          "recorded": {
+            "type": "boolean",
+            "x-nestjs_zod-uses-3-point-1-syntax": true
+          },
+          "unknownDeviceUserId": {
+            "type": "boolean",
+            "x-nestjs_zod-uses-3-point-1-syntax": true
           },
           "punchId": {
-            "type": "string",
-            "format": "uuid",
-            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "x-nestjs_zod-uses-3-point-1-syntax": true,
+            "x-nestjs_zod-empty-type": true
           },
           "studentId": {
-            "type": "string",
-            "format": "uuid",
-            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "x-nestjs_zod-uses-3-point-1-syntax": true,
+            "x-nestjs_zod-empty-type": true
           },
           "attendanceDate": {
-            "type": "string"
+            "x-nestjs_zod-uses-3-point-1-syntax": true,
+            "x-nestjs_zod-empty-type": true,
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
           },
           "status": {
-            "type": "string",
-            "enum": [
-              "present",
-              "late"
-            ]
+            "anyOf": [
+              {
+                "type": "string",
+                "const": "present"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "x-nestjs_zod-uses-3-point-1-syntax": true,
+            "x-nestjs_zod-empty-type": true
           }
         },
         "required": [
           "deduplicated",
+          "recorded",
+          "unknownDeviceUserId",
           "punchId",
           "studentId",
           "attendanceDate",

@@ -70,6 +70,7 @@ describe("Environment Configuration Validation", () => {
       AUTH_LOG_HMAC_SECRET: "prod-secure-hmac-salt-key-sample",
       AUTH_GRACE_ENC_KEY: "prod-secure-random-32char-grace-encryption-key-sample",
       AUTH_TOTP_ENC_KEY: "prod-secure-random-32char-totp-encryption-key-sample",
+      DEVICE_KEY_ENC_KEY: "prod-secure-random-32char-device-encryption-key-sample",
       APP_PUBLIC_URL: "https://app.progresseye.com",
       S3_ENDPOINT: "https://s3.progresseye.com",
       S3_ACCESS_KEY_ID: "prod-s3-access-key",
@@ -123,6 +124,14 @@ describe("Environment Configuration Validation", () => {
       expect(env.APP_ENV).toBe("production");
       expect(env.TURNSTILE_ENABLED).toBe("true");
       expect(env.TURNSTILE_SECRET_KEY).toBe("0x4AAAAAAAxRealCloudflareSecretKeyExample");
+      expect(() =>
+        validateEnv({
+          ...baseProdConfig,
+          TURNSTILE_ENABLED: "true",
+          TURNSTILE_SECRET_KEY: "0x4AAAAAAAxRealCloudflareSecretKeyExample",
+          DEVICE_KEY_ENC_KEY: "dev-insecure-device-key-min32charslong!",
+        }),
+      ).toThrow(/DEVICE_KEY_ENC_KEY must be at least 32 characters/);
     });
 
     it("should reject startup in production if AUTH_JWT_SECRET is weak or default", () => {
