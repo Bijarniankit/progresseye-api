@@ -295,7 +295,7 @@ export class AttendanceDevicePunchController {
   @Post("punch")
   @Public("Device HMAC-SHA256 authenticated punch ingestion endpoint")
   @AuditExempt("Machine-to-machine device punch logged in attendance_device_punches")
-  @Throttle({ default: { limit: 30, ttl: 60000 } })
+  @Throttle({ default: { limit: 1800, ttl: 60000 } })
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: "Ingest an idempotent biometric/RFID attendance punch via HMAC auth" })
   @ApiResponse({ status: 200, type: DevicePunchResponseDto })
@@ -317,6 +317,7 @@ export class AttendanceDevicePunchController {
       signatureHeader,
       rawBody,
       dto,
+      req.ip,
     );
   }
 }

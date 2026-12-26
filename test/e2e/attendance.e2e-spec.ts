@@ -1011,15 +1011,56 @@ describe("Phase 16b: Attendance, Reports, Devices & Outbox E2E Suite", () => {
       .send(punchBody)
       .expect(401);
 
-    // Rate limit on punch endpoint (30 req/60s) -> 429
+    // Per-device rate limit (600/min): two devices behind the same IP do not exhaust each other's limit
+    const reg2 = await request(app.getHttpServer())
+      .post("/api/v1/attendance/devices")
+      .set("Authorization", `Bearer ${principalAToken}`)
+      .send({ name: "Back Gate RFID", location: "Gate 2" })
+      .expect(201);
+    const device2Id = reg2.body.device.id as string;
+    const device2Key = reg2.body.primarySecret as string;
+
+    // Seed Device 1's Redis counter to 600 for current minute
+    const redisClient = redisService.getClient();
+    const minuteBucket = Math.floor(Date.now() / 60000);
+    await redisClient?.set(`attendance:punch:device:${deviceId}:${minuteBucket}`, "600", "EX", 60);
+
+    // Rotate & immediately revoke secondary key on Device 1 (not needed for key2; test key2 on Device 1)
+    const rot1 = await request(app.getHttpServer())
+      .post(`/api/v1/attendance/devices/${deviceId}/rotate-key`)
+      .set("Authorization", `Bearer ${principalAToken}`)
+      .expect(200);
+    const device1NewKey = rot1.body.primarySecret as string;
+
+    // Device 1's 601st punch hits 429
+    await request(app.getHttpServer())
+      .post("/api/v1/attendance/devices/punch")
+      .set("x-school-id", schoolAId)
+      .set("x-device-id", deviceId)
+      .set("x-device-timestamp", nowTs)
+      .set("x-device-signature", signPunch(device1NewKey, nowTs, punchBody))
+      .send(punchBody)
+      .expect(429);
+
+    // Device 2 behind the SAME IP still succeeds with 200
+    await request(app.getHttpServer())
+      .post("/api/v1/attendance/devices/punch")
+      .set("x-school-id", schoolAId)
+      .set("x-device-id", device2Id)
+      .set("x-device-timestamp", nowTs)
+      .set("x-device-signature", signPunch(device2Key, nowTs, punchBody))
+      .send(punchBody)
+      .expect(200);
+
+    // Bad signatures from an IP are still rate-limited (30/min -> 429)
     let hit429 = false;
     for (let i = 0; i < 35; i++) {
       const r = await request(app.getHttpServer())
         .post("/api/v1/attendance/devices/punch")
         .set("x-school-id", schoolAId)
-        .set("x-device-id", deviceId)
+        .set("x-device-id", device2Id)
         .set("x-device-timestamp", nowTs)
-        .set("x-device-signature", sig)
+        .set("x-device-signature", "0".repeat(64))
         .send(punchBody);
       if (r.status === 429) {
         hit429 = true;

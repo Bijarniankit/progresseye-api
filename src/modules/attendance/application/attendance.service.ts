@@ -7,10 +7,12 @@ import {
   NotFoundException,
   UnauthorizedException,
 } from "@nestjs/common";
+import { ThrottlerException } from "@nestjs/throttler";
 import { Prisma } from "@prisma/client";
 import { ErrorCode } from "../../../common/errors/error-codes.enum";
 import { AppConfigService } from "../../../config/config.service";
 import { PrismaService } from "../../../infra/prisma/prisma.service";
+import { RedisService } from "../../../infra/redis/redis.service";
 import { buildSimpleXlsxBuffer } from "../../imports/domain/import-parser";
 import {
   decryptDeviceSecret,
@@ -78,6 +80,7 @@ export class AttendanceService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly config: AppConfigService,
+    private readonly redisService?: RedisService,
   ) {}
 
   private getDeviceMasterSecret(): string {
@@ -1529,6 +1532,29 @@ export class AttendanceService {
     });
   }
 
+  private async checkRedisFixedWindow(
+    key: string,
+    limit: number,
+    increment: boolean,
+  ): Promise<void> {
+    const client = this.redisService?.getClient();
+    if (!client || client.status !== "ready") return;
+    if (increment) {
+      const count = await client.incr(key);
+      if (count === 1) {
+        await client.expire(key, 60);
+      }
+      if (count > limit) {
+        throw new ThrottlerException();
+      }
+    } else {
+      const raw = await client.get(key);
+      if (raw !== null && Number(raw) >= limit) {
+        throw new ThrottlerException();
+      }
+    }
+  }
+
   async recordDevicePunch(
     schoolIdHeader: string | undefined,
     deviceIdHeader: string | undefined,
@@ -1536,7 +1562,12 @@ export class AttendanceService {
     signatureHeader: string | undefined,
     rawBody: string,
     dto: DevicePunchDto,
+    clientIp = "unknown",
   ): Promise<DevicePunchResponseDto> {
+    const minuteBucket = Math.floor(Date.now() / 60000);
+    const ipFailKey = `attendance:punch:ip-fail:${clientIp}:${minuteBucket}`;
+    await this.checkRedisFixedWindow(ipFailKey, 30, false);
+
     if (
       !schoolIdHeader ||
       !UUID_REGEX.test(schoolIdHeader) ||
@@ -1545,6 +1576,7 @@ export class AttendanceService {
       !timestampHeader ||
       !signatureHeader
     ) {
+      await this.checkRedisFixedWindow(ipFailKey, 30, true);
       throw new UnauthorizedException({
         code: ErrorCode.UNAUTHORIZED,
         message: "Missing or invalid device authentication headers",
@@ -1554,6 +1586,7 @@ export class AttendanceService {
     const tsSeconds = Number(timestampHeader);
     const nowSeconds = Math.floor(Date.now() / 1000);
     if (!Number.isFinite(tsSeconds) || Math.abs(nowSeconds - tsSeconds) > 300) {
+      await this.checkRedisFixedWindow(ipFailKey, 30, true);
       throw new UnauthorizedException({
         code: ErrorCode.UNAUTHORIZED,
         message: "Device request timestamp is outside the 5-minute replay window",
@@ -1565,6 +1598,7 @@ export class AttendanceService {
         where: { id: deviceIdHeader, schoolId: schoolIdHeader, isActive: true, deletedAt: null },
       });
       if (!device) {
+        await this.checkRedisFixedWindow(ipFailKey, 30, true);
         throw new UnauthorizedException({
           code: ErrorCode.UNAUTHORIZED,
           message: "Unknown or inactive attendance device",
@@ -1588,11 +1622,16 @@ export class AttendanceService {
         : false;
 
       if (!validPrimary && !validSecondary) {
+        await this.checkRedisFixedWindow(ipFailKey, 30, true);
         throw new UnauthorizedException({
           code: ErrorCode.UNAUTHORIZED,
           message: "Invalid device HMAC signature",
         });
       }
+
+      // Per authenticated device rate limit: 600 punches/min (devices behind same school NAT IP do not starve each other)
+      const deviceLimitKey = `attendance:punch:device:${device.id}:${minuteBucket}`;
+      await this.checkRedisFixedWindow(deviceLimitKey, 600, true);
 
       await tx.attendanceDevice.update({
         where: { id: device.id },
