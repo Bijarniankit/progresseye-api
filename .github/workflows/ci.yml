@@ -144,6 +144,7 @@ jobs:
           AUTH_LOG_HMAC_SECRET: ci_hmac_secret_throwaway_token
           AUTH_GRACE_ENC_KEY: ci_grace_enc_throwaway_key_min_32_chars_long
           AUTH_TOTP_ENC_KEY: ci_totp_enc_throwaway_key_min_32_chars_long
+          DEVICE_KEY_ENC_KEY: ci_device_enc_throwaway_key_min_32_chars_long
           APP_PUBLIC_URL: http://localhost:3000
           S3_ENDPOINT: http://localhost:9000
           S3_REGION: us-east-1
@@ -176,6 +177,7 @@ jobs:
           AUTH_LOG_HMAC_SECRET: ci_hmac_secret_throwaway_token
           AUTH_GRACE_ENC_KEY: ci_grace_enc_throwaway_key_min_32_chars_long
           AUTH_TOTP_ENC_KEY: ci_totp_enc_throwaway_key_min_32_chars_long
+          DEVICE_KEY_ENC_KEY: ci_device_enc_throwaway_key_min_32_chars_long
           APP_PUBLIC_URL: http://localhost:3000
         run: |
           pnpm openapi:generate

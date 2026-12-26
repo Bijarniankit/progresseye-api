@@ -47,6 +47,7 @@ export const baseEnvSchema = z.object({
   AUTH_LOG_HMAC_SECRET: z.string().min(16).default("dev-auth-log-hmac-secret-min16ch"),
   AUTH_GRACE_ENC_KEY: z.string().min(32).default("dev-insecure-grace-key-min32charslong!"),
   AUTH_TOTP_ENC_KEY: z.string().min(32).default("dev-insecure-totp-key-min32charslong!"),
+  DEVICE_KEY_ENC_KEY: z.string().min(32).default("dev-insecure-device-key-min32charslong!"),
   IMPORT_FINGERPRINT_SECRET: z.string().min(32).default("dev-import-fingerprint-secret-min32ch"),
   AUTH_BREACHED_PASSWORD_CHECK_ENABLED: z.enum(["true", "false"]).default("false"),
 
@@ -165,6 +166,23 @@ export const envSchema = baseEnvSchema.superRefine((data, ctx) => {
         path: ["AUTH_GRACE_ENC_KEY"],
         message:
           "AUTH_GRACE_ENC_KEY must be at least 32 characters and cannot use default/weak patterns in production.",
+      });
+    }
+
+    // Refuse weak or default DEVICE_KEY_ENC_KEY in production
+    const weakDeviceKeyPatterns = ["dev-insecure-device-key", "default", "secret", "123456"];
+    if (
+      !data.DEVICE_KEY_ENC_KEY ||
+      data.DEVICE_KEY_ENC_KEY.length < 32 ||
+      weakDeviceKeyPatterns.some((pattern) =>
+        data.DEVICE_KEY_ENC_KEY.toLowerCase().includes(pattern),
+      )
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["DEVICE_KEY_ENC_KEY"],
+        message:
+          "DEVICE_KEY_ENC_KEY must be at least 32 characters and cannot use default/weak patterns in production.",
       });
     }
 

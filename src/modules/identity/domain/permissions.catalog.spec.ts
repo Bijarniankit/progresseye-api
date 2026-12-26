@@ -8,14 +8,14 @@ import {
 } from "./permissions.catalog";
 
 describe("Permissions Catalog (Phase 13b-2)", () => {
-  it("should have exactly 48 total permissions in catalog (5 platform, 43 tenant)", () => {
-    expect(PERMISSIONS_CATALOG).toHaveLength(48);
+  it("should have exactly 49 total permissions in catalog (5 platform, 44 tenant)", () => {
+    expect(PERMISSIONS_CATALOG).toHaveLength(49);
 
     const platformPerms = PERMISSIONS_CATALOG.filter((p) => isPlatformPermission(p.code));
     const tenantPerms = PERMISSIONS_CATALOG.filter((p) => !isPlatformPermission(p.code));
 
     expect(platformPerms).toHaveLength(5);
-    expect(tenantPerms).toHaveLength(43);
+    expect(tenantPerms).toHaveLength(44);
 
     const expectedPlatformCodes = [
       "platform.school.create",
@@ -90,10 +90,10 @@ describe("Permissions Catalog (Phase 13b-2)", () => {
     }
   });
 
-  it("should verify principal role holds exactly 42 non-platform tenant permissions (all tenant perms except parent self-service finance.payment.pay)", () => {
+  it("should verify principal role holds exactly 43 non-platform tenant permissions (all tenant perms except parent self-service finance.payment.pay)", () => {
     const principalRole = TENANT_BUILT_IN_ROLES.find((r) => r.slug === "principal");
     expect(principalRole).toBeDefined();
-    expect(principalRole?.permissions).toHaveLength(42);
+    expect(principalRole?.permissions).toHaveLength(43);
 
     const tenantPermCodes = PERMISSIONS_CATALOG.filter(
       (p) => !isPlatformPermission(p.code) && p.code !== "finance.payment.pay",
