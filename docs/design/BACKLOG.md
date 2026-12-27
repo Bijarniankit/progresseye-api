@@ -291,6 +291,16 @@ Deferred maintenance chores and dependency upgrades scheduled for execution at t
 - **Checklist Item**:
   - Move large attendance exports to an asynchronous BullMQ worker job (`attendance-export`) that streams CSV/XLSX into private S3 storage and serves a short-lived signed download URL, matching the Phase 15c export pattern.
 
+### 53. Half-Day Attendance Rules (Phase 16 Deferred Scope)
+- **Context**: Half-day attendance rules were part of the Phase 16 scope but were deferred and not built in Phase 16. Currently `attendance_records.status` supports `present`, `absent`, `late`, and `leave` as full-day or per-period statuses without half-day weighting or half-day cutoff configuration.
+- **Checklist Item**:
+  - Define per-school half-day configuration (morning/afternoon cutoff or period-threshold rule) and optional `half_day` status/weighting in `attendance_records` and monthly summary/report calculations, with full RLS, audit logging, and OpenAPI/Orval contract sync.
+
+### 54. School Holiday Calendar for Attendance & Timetable Calculations
+- **Context**: In Phase 16b, attendance report percentages (`presentCount / totalMarkedDays`) currently count marked days only because no school holiday or non-instructional day calendar exists.
+- **Checklist Item**:
+  - Add a tenant-scoped `school_holidays` calendar (public holidays, term breaks, weekend/working-day overrides) so attendance marking, substitution checks, and monthly attendance percentages distinguish scheduled instructional days from declared holidays and unmarked days.
+
 
 
 
