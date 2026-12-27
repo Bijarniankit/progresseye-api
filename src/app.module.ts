@@ -12,6 +12,7 @@ import { PrismaModule } from "./infra/prisma/prisma.module";
 import { RedisModule } from "./infra/redis/redis.module";
 import { ThrottlerStorageRedisService } from "./infra/redis/throttler-storage-redis.service";
 import { AcademicModule } from "./modules/academic/academic.module";
+import { AssessmentModule } from "./modules/assessment/assessment.module";
 import { AttendanceModule } from "./modules/attendance/attendance.module";
 import { IdentityModule } from "./modules/identity/identity.module";
 import { ImportsModule } from "./modules/imports/imports.module";
@@ -115,6 +116,7 @@ import { TimetableModule } from "./modules/timetable/timetable.module";
     PeopleModule,
     TimetableModule,
     AttendanceModule,
+    AssessmentModule,
     ImportsModule,
     PlatformModule,
   ],

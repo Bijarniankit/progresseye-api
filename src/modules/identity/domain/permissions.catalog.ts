@@ -203,6 +203,11 @@ export const PERMISSIONS_CATALOG: PermissionDefinition[] = [
     module: "assessment",
     description: "Enter, update, and finalize student grades",
   },
+  {
+    code: "assessment.grade.unlock",
+    module: "assessment",
+    description: "Unlock locked exam marks and approve locked mark moderations (Principal + 2FA)",
+  },
 
   // --- Finance Module ---
   {
@@ -324,6 +329,9 @@ export const SENSITIVE_PERMISSIONS = [
   // People PII & guardian linking writes (principal or delegated registrar/HR)
   "people.student.write",
   "people.staff.write",
+
+  // Assessment locked mark unlock & moderation approval (principal only)
+  "assessment.grade.unlock",
 ] as const;
 
 export type SensitivePermissionCode = (typeof SENSITIVE_PERMISSIONS)[number];
@@ -398,6 +406,7 @@ export const TENANT_BUILT_IN_ROLES: BuiltInRoleDefinition[] = [
       "assessment.exam.read",
       "assessment.exam.write",
       "assessment.grade.manage",
+      "assessment.grade.unlock",
       "finance.invoice.read",
       "finance.invoice.create",
       "finance.payment.record",

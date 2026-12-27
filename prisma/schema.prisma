@@ -81,6 +81,15 @@ model School {
   attendancePunches   AttendanceDevicePunch[]
   attendanceUnknownPunches AttendanceDeviceUnknownPunch[]
   attendanceBulkRequests AttendanceBulkRequest[]
+  gradingSchemes         GradingScheme[]
+  gradingBands           GradingBand[]
+  exams                  Exam[]
+  examClassReleases      ExamClassRelease[]
+  examSubjects           ExamSubject[]
+  examMarks              ExamMark[]
+  markModerations        MarkModeration[]
+  markDisputes           MarkDispute[]
+  examStudentResults     ExamStudentResult[]
 
   @@map("schools")
 }
@@ -108,6 +117,7 @@ model AcademicYear {
   timetablePeriods TimetablePeriod[]
   timetableSlots   TimetableSlot[]
   attendanceRecords AttendanceRecord[]
+  exams            Exam[]
 
   @@unique([schoolId, id])
   @@index([schoolId])
@@ -552,7 +562,9 @@ model Term {
 
   school       School       @relation(fields: [schoolId], references: [id], onDelete: Cascade)
   academicYear AcademicYear @relation(fields: [schoolId, academicYearId], references: [schoolId, id], onDelete: Restrict)
+  exams        Exam[]
 
+  @@unique([schoolId, id])
   @@index([schoolId])
   @@index([schoolId, academicYearId])
   @@map("terms")
@@ -571,8 +583,10 @@ model SchoolClass {
   updatedAt DateTime  @updatedAt @map("updated_at")
   deletedAt DateTime? @map("deleted_at")
 
-  school   School    @relation(fields: [schoolId], references: [id], onDelete: Cascade)
-  sections Section[]
+  school            School             @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  sections          Section[]
+  examClassReleases ExamClassRelease[]
+  examStudentResults ExamStudentResult[]
 
   @@unique([schoolId, id])
   @@index([schoolId])
@@ -600,8 +614,10 @@ model Section {
   classTeacher    User?            @relation("SectionClassTeacher", fields: [schoolId, classTeacherUserId], references: [schoolId, id], onDelete: Restrict)
   sectionSubjects SectionSubject[]
   enrollments     Enrollment[]
-  timetableSlots  TimetableSlot[]
-  attendanceRecords AttendanceRecord[]
+  timetableSlots     TimetableSlot[]
+  attendanceRecords  AttendanceRecord[]
+  examSubjects       ExamSubject[]
+  examStudentResults ExamStudentResult[]
 
   @@unique([schoolId, id])
   @@index([schoolId])
@@ -625,6 +641,7 @@ model Subject {
   school          School           @relation(fields: [schoolId], references: [id], onDelete: Cascade)
   sectionSubjects SectionSubject[]
   timetableSlots  TimetableSlot[]
+  examSubjects    ExamSubject[]
 
   @@unique([schoolId, id])
   @@index([schoolId])
@@ -718,6 +735,8 @@ model Student {
   attendancePunches  AttendanceDevicePunch[]
   matchedRequests    ParentConnectionRequest[]
   photoUploadIntents PhotoUploadIntent[]
+  examMarks          ExamMark[]
+  examStudentResults ExamStudentResult[]
 
   @@unique([schoolId, id])
   @@index([schoolId])
@@ -1158,6 +1177,239 @@ model AttendanceBulkRequest {
 
   @@unique([schoolId, clientRequestId])
   @@map("attendance_bulk_requests")
+}
+
+// ---------------------------------------------------------
+// 41. Grading Schemes & Bands (Phase 17a, Tenant Scoped)
+// ---------------------------------------------------------
+model GradingScheme {
+  id                 String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  schoolId           String    @map("school_id") @db.Uuid
+  name               String
+  templateSource     String    @default("custom") @map("template_source")
+  isStartingTemplate Boolean   @default(false) @map("is_starting_template")
+  passPercentage     Decimal   @map("pass_percentage") @db.Decimal(5, 2)
+  createdAt          DateTime  @default(now()) @map("created_at")
+  updatedAt          DateTime  @updatedAt @map("updated_at")
+  deletedAt          DateTime? @map("deleted_at")
+
+  school School        @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  bands  GradingBand[]
+  exams  Exam[]
+
+  @@unique([schoolId, id])
+  @@index([schoolId])
+  @@map("grading_schemes")
+}
+
+model GradingBand {
+  id            String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  schoolId      String   @map("school_id") @db.Uuid
+  schemeId      String   @map("scheme_id") @db.Uuid
+  label         String
+  minPercentage Decimal  @map("min_percentage") @db.Decimal(5, 2)
+  gradePoint    Decimal  @map("grade_point") @db.Decimal(4, 2)
+  remark        String?
+  createdAt     DateTime @default(now()) @map("created_at")
+
+  school School        @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  scheme GradingScheme @relation(fields: [schoolId, schemeId], references: [schoolId, id], onDelete: Cascade)
+
+  @@unique([schoolId, schemeId, minPercentage])
+  @@index([schoolId, schemeId])
+  @@map("grading_bands")
+}
+
+// ---------------------------------------------------------
+// 42. Exams & Per-Class Releases (Phase 17a, Tenant Scoped)
+// ---------------------------------------------------------
+model Exam {
+  id                       String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  schoolId                 String    @map("school_id") @db.Uuid
+  academicYearId           String    @map("academic_year_id") @db.Uuid
+  termId                   String    @map("term_id") @db.Uuid
+  gradingSchemeId          String    @map("grading_scheme_id") @db.Uuid
+  name                     String
+  examType                 String    @map("exam_type")
+  weightage                Decimal   @default(100) @db.Decimal(5, 2)
+  scheduleReleasedAt       DateTime? @map("schedule_released_at")
+  scheduleReleasedByUserId String?   @map("schedule_released_by_user_id") @db.Uuid
+  createdAt                DateTime  @default(now()) @map("created_at")
+  updatedAt                DateTime  @updatedAt @map("updated_at")
+  deletedAt                DateTime? @map("deleted_at")
+
+  school        School              @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  academicYear  AcademicYear        @relation(fields: [schoolId, academicYearId], references: [schoolId, id], onDelete: Restrict)
+  term          Term                @relation(fields: [schoolId, termId], references: [schoolId, id], onDelete: Restrict)
+  gradingScheme GradingScheme       @relation(fields: [schoolId, gradingSchemeId], references: [schoolId, id], onDelete: Restrict)
+  classReleases ExamClassRelease[]
+  subjects      ExamSubject[]
+  studentResults ExamStudentResult[]
+
+  @@unique([schoolId, id])
+  @@index([schoolId, academicYearId, termId])
+  @@map("exams")
+}
+
+model ExamClassRelease {
+  id                 String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  schoolId           String    @map("school_id") @db.Uuid
+  examId             String    @map("exam_id") @db.Uuid
+  classId            String    @map("class_id") @db.Uuid
+  status             String    @default("unpublished")
+  publishedAt        DateTime? @map("published_at")
+  publishedByUserId  String?   @map("published_by_user_id") @db.Uuid
+  unpublishedAt      DateTime? @map("unpublished_at")
+  unpublishedReason  String?   @map("unpublished_reason")
+  schemeSnapshotJson Json?     @map("scheme_snapshot_json")
+  createdAt          DateTime  @default(now()) @map("created_at")
+  updatedAt          DateTime  @updatedAt @map("updated_at")
+
+  school      School      @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  exam        Exam        @relation(fields: [schoolId, examId], references: [schoolId, id], onDelete: Cascade)
+  schoolClass SchoolClass @relation(fields: [schoolId, classId], references: [schoolId, id], onDelete: Restrict)
+
+  @@unique([schoolId, examId, classId])
+  @@index([schoolId, examId, status])
+  @@map("exam_class_releases")
+}
+
+// ---------------------------------------------------------
+// 43. Exam Schedules / Subjects (Phase 17a, Tenant Scoped)
+// ---------------------------------------------------------
+model ExamSubject {
+  id             String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  schoolId       String    @map("school_id") @db.Uuid
+  examId         String    @map("exam_id") @db.Uuid
+  sectionId      String    @map("section_id") @db.Uuid
+  subjectId      String    @map("subject_id") @db.Uuid
+  examDate       DateTime  @map("exam_date") @db.Date
+  startMinute    Int       @map("start_minute")
+  endMinute      Int       @map("end_minute")
+  maxMarks       Decimal   @map("max_marks") @db.Decimal(6, 2)
+  passMarks      Decimal?  @map("pass_marks") @db.Decimal(6, 2)
+  createdAt      DateTime  @default(now()) @map("created_at")
+  updatedAt      DateTime  @updatedAt @map("updated_at")
+  deletedAt      DateTime? @map("deleted_at")
+
+  school  School     @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  exam    Exam       @relation(fields: [schoolId, examId], references: [schoolId, id], onDelete: Cascade)
+  section Section    @relation(fields: [schoolId, sectionId], references: [schoolId, id], onDelete: Restrict)
+  subject Subject    @relation(fields: [schoolId, subjectId], references: [schoolId, id], onDelete: Restrict)
+  marks   ExamMark[]
+
+  @@unique([schoolId, id])
+  @@index([schoolId, examId, sectionId])
+  @@map("exam_subjects")
+}
+
+// ---------------------------------------------------------
+// 44. Exam Marks, Moderations & Disputes (Phase 17a)
+// ---------------------------------------------------------
+model ExamMark {
+  id             String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  schoolId       String    @map("school_id") @db.Uuid
+  examSubjectId  String    @map("exam_subject_id") @db.Uuid
+  studentId      String    @map("student_id") @db.Uuid
+  marksObtained  Decimal?  @map("marks_obtained") @db.Decimal(6, 2)
+  status         String    @default("present")
+  version        Int       @default(1)
+  isLocked       Boolean   @default(false) @map("is_locked")
+  lockedAt       DateTime? @map("locked_at")
+  lockedByUserId String?   @map("locked_by_user_id") @db.Uuid
+  enteredByUserId String?  @map("entered_by_user_id") @db.Uuid
+  createdAt      DateTime  @default(now()) @map("created_at")
+  updatedAt      DateTime  @updatedAt @map("updated_at")
+
+  school      School           @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  examSubject ExamSubject      @relation(fields: [schoolId, examSubjectId], references: [schoolId, id], onDelete: Cascade)
+  student     Student          @relation(fields: [schoolId, studentId], references: [schoolId, id], onDelete: Restrict)
+  moderations MarkModeration[]
+  disputes    MarkDispute[]
+
+  @@unique([schoolId, id])
+  @@unique([schoolId, examSubjectId, studentId])
+  @@index([schoolId, examSubjectId])
+  @@map("exam_marks")
+}
+
+model MarkModeration {
+  id                String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  schoolId          String    @map("school_id") @db.Uuid
+  examMarkId        String    @map("exam_mark_id") @db.Uuid
+  proposedMarks     Decimal?  @map("proposed_marks") @db.Decimal(6, 2)
+  proposedStatus    String    @map("proposed_status")
+  reason            String
+  status            String    @default("pending")
+  requestedByUserId String    @map("requested_by_user_id") @db.Uuid
+  reviewedByUserId  String?   @map("reviewed_by_user_id") @db.Uuid
+  reviewedAt        DateTime? @map("reviewed_at")
+  reviewNote        String?   @map("review_note")
+  createdAt         DateTime  @default(now()) @map("created_at")
+  updatedAt         DateTime  @updatedAt @map("updated_at")
+
+  school   School        @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  examMark ExamMark      @relation(fields: [schoolId, examMarkId], references: [schoolId, id], onDelete: Cascade)
+  disputes MarkDispute[]
+
+  @@unique([schoolId, id])
+  @@index([schoolId, status])
+  @@map("mark_moderations")
+}
+
+model MarkDispute {
+  id               String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  schoolId         String    @map("school_id") @db.Uuid
+  examMarkId       String    @map("exam_mark_id") @db.Uuid
+  raisedByUserId   String    @map("raised_by_user_id") @db.Uuid
+  reason           String
+  status           String    @default("open")
+  resolutionNote   String?   @map("resolution_note")
+  resolvedByUserId String?   @map("resolved_by_user_id") @db.Uuid
+  resolvedAt       DateTime? @map("resolved_at")
+  moderationId     String?   @map("moderation_id") @db.Uuid
+  createdAt        DateTime  @default(now()) @map("created_at")
+  updatedAt        DateTime  @updatedAt @map("updated_at")
+
+  school     School          @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  examMark   ExamMark        @relation(fields: [schoolId, examMarkId], references: [schoolId, id], onDelete: Cascade)
+  moderation MarkModeration? @relation(fields: [schoolId, moderationId], references: [schoolId, id], onDelete: Restrict)
+
+  @@index([schoolId, status])
+  @@map("mark_disputes")
+}
+
+// ---------------------------------------------------------
+// 45. Computed & Snapshotted Exam Student Results (Phase 17a)
+// ---------------------------------------------------------
+model ExamStudentResult {
+  id                 String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  schoolId           String   @map("school_id") @db.Uuid
+  examId             String   @map("exam_id") @db.Uuid
+  classId            String   @map("class_id") @db.Uuid
+  sectionId          String   @map("section_id") @db.Uuid
+  studentId          String   @map("student_id") @db.Uuid
+  totalObtained      Decimal  @map("total_obtained") @db.Decimal(8, 2)
+  totalMax           Decimal  @map("total_max") @db.Decimal(8, 2)
+  percentage         Decimal? @db.Decimal(5, 2)
+  grade              String?
+  gradePoint         Decimal? @map("grade_point") @db.Decimal(4, 2)
+  passed             Boolean
+  sectionRank        Int?     @map("section_rank")
+  classRank          Int?     @map("class_rank")
+  schemeSnapshotJson Json     @map("scheme_snapshot_json")
+  computedAt         DateTime @default(now()) @map("computed_at")
+
+  school      School      @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  exam        Exam        @relation(fields: [schoolId, examId], references: [schoolId, id], onDelete: Cascade)
+  schoolClass SchoolClass @relation(fields: [schoolId, classId], references: [schoolId, id], onDelete: Restrict)
+  section     Section     @relation(fields: [schoolId, sectionId], references: [schoolId, id], onDelete: Restrict)
+  student     Student     @relation(fields: [schoolId, studentId], references: [schoolId, id], onDelete: Restrict)
+
+  @@unique([schoolId, examId, studentId])
+  @@index([schoolId, examId, classId])
+  @@index([schoolId, examId, sectionId])
+  @@map("exam_student_results")
 }
 
 
