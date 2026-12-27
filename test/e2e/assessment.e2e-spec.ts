@@ -564,7 +564,7 @@ describe("Phase 17a: Assessment Core (Schemes, Exams, Marks, Locking, Moderation
       .post(`/api/v1/assessment/exams/${exam1Id}/classes/${classA1Id}/publish`)
       .set("Authorization", `Bearer ${principalAToken}`)
       .expect(409);
-    expect(unlockedPubRes.body.details.unlockedMarksCount).toBe(4);
+    expect(unlockedPubRes.body.detail).toContain("4 unlocked marks");
 
     // Re-lock A1
     await request(app.getHttpServer())

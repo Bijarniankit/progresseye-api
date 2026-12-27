@@ -1609,16 +1609,7 @@ export class AssessmentService {
       if (missingMarks.length > 0 || unlockedMarks.length > 0 || pendingModerations.length > 0) {
         throw new ConflictException({
           code: ErrorCode.CONFLICT,
-          message:
-            "Cannot publish class results until all marks are entered, locked, and pending moderations are resolved.",
-          details: {
-            missingMarksCount: missingMarks.length,
-            missingMarks: missingMarks.slice(0, 20),
-            unlockedMarksCount: unlockedMarks.length,
-            unlockedMarks: unlockedMarks.slice(0, 20),
-            pendingModerationsCount: pendingModerations.length,
-            pendingModerations,
-          },
+          message: `Cannot publish class results: ${missingMarks.length} missing marks, ${unlockedMarks.length} unlocked marks, ${pendingModerations.length} pending moderations.`,
         });
       }
 
