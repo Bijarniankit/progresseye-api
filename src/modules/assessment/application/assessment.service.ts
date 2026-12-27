@@ -229,23 +229,27 @@ export class AssessmentService {
           results.push(existing);
           continue;
         }
-        const created = await tx.gradingScheme.create({
+        const createdScheme = await tx.gradingScheme.create({
           data: {
             schoolId,
             name: tpl.name,
             templateSource: tpl.templateSource,
             isStartingTemplate: true,
             passPercentage: tpl.passPercentage,
-            bands: {
-              create: tpl.bands.map((b) => ({
-                schoolId,
-                label: b.label,
-                minPercentage: b.minPercentage,
-                gradePoint: b.gradePoint,
-                remark: b.remark ?? null,
-              })),
-            },
           },
+        });
+        await tx.gradingBand.createMany({
+          data: tpl.bands.map((b) => ({
+            schoolId,
+            schemeId: createdScheme.id,
+            label: b.label,
+            minPercentage: b.minPercentage,
+            gradePoint: b.gradePoint,
+            remark: b.remark ?? null,
+          })),
+        });
+        const created = await tx.gradingScheme.findUniqueOrThrow({
+          where: { id: createdScheme.id },
           include: { bands: { orderBy: { minPercentage: "desc" } } },
         });
         await tx.auditLog.create({
@@ -286,23 +290,27 @@ export class AssessmentService {
 
     return this.prisma.withTenant(schoolId, async (tx) => {
       try {
-        const created = await tx.gradingScheme.create({
+        const createdScheme = await tx.gradingScheme.create({
           data: {
             schoolId,
             name: dto.name,
             templateSource: dto.templateSource,
             isStartingTemplate: dto.templateSource !== "custom",
             passPercentage: dto.passPercentage,
-            bands: {
-              create: dto.bands.map((b) => ({
-                schoolId,
-                label: b.label,
-                minPercentage: b.minPercentage,
-                gradePoint: b.gradePoint,
-                remark: b.remark ?? null,
-              })),
-            },
           },
+        });
+        await tx.gradingBand.createMany({
+          data: dto.bands.map((b) => ({
+            schoolId,
+            schemeId: createdScheme.id,
+            label: b.label,
+            minPercentage: b.minPercentage,
+            gradePoint: b.gradePoint,
+            remark: b.remark ?? null,
+          })),
+        });
+        const created = await tx.gradingScheme.findUniqueOrThrow({
+          where: { id: createdScheme.id },
           include: { bands: { orderBy: { minPercentage: "desc" } } },
         });
         await tx.auditLog.create({
@@ -368,6 +376,16 @@ export class AssessmentService {
 
       if (dto.bands) {
         await tx.gradingBand.deleteMany({ where: { schoolId, schemeId } });
+        await tx.gradingBand.createMany({
+          data: dto.bands.map((b) => ({
+            schoolId,
+            schemeId,
+            label: b.label,
+            minPercentage: b.minPercentage,
+            gradePoint: b.gradePoint,
+            remark: b.remark ?? null,
+          })),
+        });
       }
 
       const updated = await tx.gradingScheme.update({
@@ -375,19 +393,6 @@ export class AssessmentService {
         data: {
           ...(dto.name !== undefined ? { name: dto.name } : {}),
           ...(dto.passPercentage !== undefined ? { passPercentage: dto.passPercentage } : {}),
-          ...(dto.bands
-            ? {
-                bands: {
-                  create: dto.bands.map((b) => ({
-                    schoolId,
-                    label: b.label,
-                    minPercentage: b.minPercentage,
-                    gradePoint: b.gradePoint,
-                    remark: b.remark ?? null,
-                  })),
-                },
-              }
-            : {}),
         },
         include: { bands: { orderBy: { minPercentage: "desc" } } },
       });
