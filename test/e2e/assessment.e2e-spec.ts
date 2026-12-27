@@ -107,8 +107,13 @@ describe("Phase 17a: Assessment Core (Schemes, Exams, Marks, Locking, Moderation
       ],
     });
 
-    await roleService.seedBuiltInRolesForSchool(schoolAId);
-    await roleService.seedBuiltInRolesForSchool(schoolBId);
+    const adminRoleService = Object.assign(
+      Object.create(Object.getPrototypeOf(roleService)),
+      roleService,
+      { prisma: adminPrisma },
+    ) as RoleService;
+    await adminRoleService.seedBuiltInRolesForSchool(schoolAId);
+    await adminRoleService.seedBuiltInRolesForSchool(schoolBId);
 
     const seedUsers = async (
       schoolId: string,
