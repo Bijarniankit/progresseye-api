@@ -827,18 +827,28 @@ describe("Phase 17a: Assessment Core (Schemes, Exams, Marks, Locking, Moderation
       .set("Authorization", `Bearer ${accountantAToken}`)
       .expect(403);
 
-    // Teacher A2 (Class Teacher of Section A1) sees Section A1 results, NOT Class IX (Section A2)
+    // Teacher A1 (Math subject teacher only, NOT class teacher) gets 403 on class totals/ranks,
+    // but CAN read their own Math subject marks
+    await request(app.getHttpServer())
+      .get(`/api/v1/assessment/exams/${exam1Id}/results?classId=${classA1Id}`)
+      .set("Authorization", `Bearer ${teacherA1Token}`)
+      .expect(403);
+    await request(app.getHttpServer())
+      .get(`/api/v1/assessment/exams/${exam1Id}/subjects/${esMath1}/marks`)
+      .set("Authorization", `Bearer ${teacherA1Token}`)
+      .expect(200);
+
+    // Teacher A2 (Class Teacher of Section A1) sees Section A1 results, NOT Class IX (Section A2 -> 403)
     const t2Class8 = await request(app.getHttpServer())
       .get(`/api/v1/assessment/exams/${exam1Id}/results?classId=${classA1Id}`)
       .set("Authorization", `Bearer ${teacherA2Token}`)
       .expect(200);
     expect(t2Class8.body.results).toHaveLength(4);
 
-    const t2Class9 = await request(app.getHttpServer())
+    await request(app.getHttpServer())
       .get(`/api/v1/assessment/exams/${exam1Id}/results?classId=${classA2Id}`)
       .set("Authorization", `Bearer ${teacherA2Token}`)
-      .expect(200);
-    expect(t2Class9.body.results).toHaveLength(0);
+      .expect(403);
 
     // Parent raises dispute on Math mark -> Teacher A1 (Math) sees it; Teacher A2 (Class Teacher of A1) sees it;
     // create a Class IX dispute too and verify Teacher A2 does NOT see Class IX dispute
@@ -1035,11 +1045,22 @@ describe("Phase 17a: Assessment Core (Schemes, Exams, Marks, Locking, Moderation
     expect(completeTerm.body.results).toHaveLength(1);
     expect(completeTerm.body.results[0].weightedPercentage).toBe(91);
 
-    // Accountant denied by default on term results
+    // Accountant and non-class-teacher subject teacher denied by default on term results
     await request(app.getHttpServer())
       .get(`/api/v1/assessment/terms/${termAId}/results?classId=${classA2Id}`)
       .set("Authorization", `Bearer ${accountantAToken}`)
       .expect(403);
+    await request(app.getHttpServer())
+      .get(`/api/v1/assessment/terms/${termAId}/results?classId=${classA1Id}`)
+      .set("Authorization", `Bearer ${teacherA1Token}`)
+      .expect(403);
+
+    // Once all of a term's exams are published for any class (Class IX), term grading scheme cannot change (409)
+    await request(app.getHttpServer())
+      .put(`/api/v1/assessment/terms/${termAId}/grading-scheme`)
+      .set("Authorization", `Bearer ${principalAToken}`)
+      .send({ gradingSchemeId: cbseSchemeId })
+      .expect(409);
   });
 
   it("enforces cross-school RLS isolation", async () => {
