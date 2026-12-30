@@ -22,11 +22,13 @@ import type {
   CreateExamDto,
   CreateGradingSchemeDto,
   CreateModerationDto,
+  ExcludeExamSubjectDto,
   LockSubjectMarksDto,
   RaiseDisputeDto,
   ResolveDisputeDto,
   ReviewModerationDto,
   SaveSubjectMarksDto,
+  SetTermGradingSchemeDto,
   UnlockSubjectMarksDto,
   UnpublishClassDto,
   UpdateGradingSchemeDto,
@@ -114,6 +116,7 @@ export class AssessmentService {
     actor: AssessmentActor,
     sectionId: string,
     subjectId: string,
+    allowClassTeacherRead = false,
   ): Promise<void> {
     if (isStaffAdmin(actor.roles)) {
       return;
@@ -125,12 +128,14 @@ export class AssessmentService {
           "Only assigned teachers, exam coordinators, or principals may access subject marks.",
       });
     }
-    const section = await tx.section.findFirst({
-      where: { id: sectionId, schoolId, deletedAt: null },
-      select: { classTeacherUserId: true },
-    });
-    if (section?.classTeacherUserId === actor.userId) {
-      return;
+    if (allowClassTeacherRead) {
+      const section = await tx.section.findFirst({
+        where: { id: sectionId, schoolId, deletedAt: null },
+        select: { classTeacherUserId: true },
+      });
+      if (section?.classTeacherUserId === actor.userId) {
+        return;
+      }
     }
     const link = await tx.sectionSubject.findFirst({
       where: {
@@ -145,9 +150,80 @@ export class AssessmentService {
     if (!link) {
       throw new ForbiddenException({
         code: ErrorCode.FORBIDDEN_INSUFFICIENT_PERMISSIONS,
-        message: "Teachers may manage marks only for their assigned subjects or class.",
+        message: allowClassTeacherRead
+          ? "Teachers may read marks only for their assigned subjects or class."
+          : "Only that subject's teacher, exam coordinator, or principal may manage marks.",
       });
     }
+  }
+
+  private async getTeacherAccessibleScope(
+    tx: Prisma.TransactionClient,
+    schoolId: string,
+    userId: string,
+    academicYearId?: string,
+  ): Promise<{
+    classTeacherSectionIds: Set<string>;
+    subjectKeys: Set<string>;
+    sectionIds: Set<string>;
+  }> {
+    const [classSections, subjectLinks] = await Promise.all([
+      tx.section.findMany({
+        where: {
+          schoolId,
+          classTeacherUserId: userId,
+          deletedAt: null,
+          ...(academicYearId ? { academicYearId } : {}),
+        },
+        select: { id: true },
+      }),
+      tx.sectionSubject.findMany({
+        where: {
+          schoolId,
+          teacherUserId: userId,
+          deletedAt: null,
+          ...(academicYearId ? { section: { academicYearId, deletedAt: null } } : {}),
+        },
+        select: { sectionId: true, subjectId: true },
+      }),
+    ]);
+
+    const classTeacherSectionIds = new Set(classSections.map((s) => s.id));
+    const subjectKeys = new Set(subjectLinks.map((l) => `${l.sectionId}:${l.subjectId}`));
+    const sectionIds = new Set<string>([
+      ...classTeacherSectionIds,
+      ...subjectLinks.map((l) => l.sectionId),
+    ]);
+
+    return { classTeacherSectionIds, subjectKeys, sectionIds };
+  }
+
+  private async getFamilyEnrollmentScope(
+    tx: Prisma.TransactionClient,
+    schoolId: string,
+    actor: AssessmentActor,
+    academicYearId?: string,
+  ): Promise<{ studentIds: string[]; sectionIds: string[]; classIds: string[] }> {
+    const studentIds = await this.getAccessibleStudentIdsForFamily(tx, schoolId, actor);
+    if (studentIds.length === 0) {
+      return { studentIds: [], sectionIds: [], classIds: [] };
+    }
+    const enrollments = await tx.enrollment.findMany({
+      where: {
+        schoolId,
+        studentId: { in: studentIds },
+        status: "active",
+        deletedAt: null,
+        ...(academicYearId ? { academicYearId } : {}),
+      },
+      select: {
+        sectionId: true,
+        section: { select: { classId: true } },
+      },
+    });
+    const sectionIds = [...new Set(enrollments.map((e) => e.sectionId))];
+    const classIds = [...new Set(enrollments.map((e) => e.section.classId))];
+    return { studentIds, sectionIds, classIds };
   }
 
   private async getAccessibleStudentIdsForFamily(
@@ -355,6 +431,20 @@ export class AssessmentService {
         });
       }
 
+      if (dto.passPercentage !== undefined || dto.bands !== undefined) {
+        const [examCount, termCount] = await Promise.all([
+          tx.exam.count({ where: { schoolId, gradingSchemeId: schemeId, deletedAt: null } }),
+          tx.term.count({ where: { schoolId, gradingSchemeId: schemeId, deletedAt: null } }),
+        ]);
+        if (examCount > 0 || termCount > 0) {
+          throw new ConflictException({
+            code: ErrorCode.STRUCTURE_IN_USE,
+            message:
+              "Cannot modify grading scheme bands or pass percentage while it is in use by an exam or term.",
+          });
+        }
+      }
+
       const nextPass = dto.passPercentage ?? Number(existing.passPercentage);
       const nextBands =
         dto.bands ??
@@ -424,22 +514,61 @@ export class AssessmentService {
     return this.prisma.withTenant(schoolId, async (tx) => {
       const actor = await this.resolveActor(tx, schoolId, actorUserId, permissions);
       const familyOnly = isFamilyOnly(actor.roles);
+      if (familyOnly) {
+        const scope = await this.getFamilyEnrollmentScope(
+          tx,
+          schoolId,
+          actor,
+          filters.academicYearId,
+        );
+        if (scope.sectionIds.length === 0) {
+          return [];
+        }
+        const exams = await tx.exam.findMany({
+          where: {
+            schoolId,
+            deletedAt: null,
+            ...(filters.academicYearId ? { academicYearId: filters.academicYearId } : {}),
+            ...(filters.termId ? { termId: filters.termId } : {}),
+            subjects: {
+              some: { sectionId: { in: scope.sectionIds }, deletedAt: null },
+            },
+            OR: [
+              { scheduleReleasedAt: { not: null } },
+              {
+                classReleases: {
+                  some: {
+                    classId: { in: scope.classIds },
+                    status: { in: ["published", "revision_required"] },
+                  },
+                },
+              },
+            ],
+          },
+          include: {
+            classReleases: {
+              where: { classId: { in: scope.classIds } },
+              select: {
+                id: true,
+                classId: true,
+                status: true,
+                publishedAt: true,
+                unpublishedAt: true,
+              },
+            },
+            gradingScheme: { select: { id: true, name: true, templateSource: true } },
+          },
+          orderBy: { createdAt: "desc" },
+        });
+        return exams.map(({ scheduleReleasedByUserId: _relBy, ...rest }) => rest);
+      }
+
       return tx.exam.findMany({
         where: {
           schoolId,
           deletedAt: null,
           ...(filters.academicYearId ? { academicYearId: filters.academicYearId } : {}),
           ...(filters.termId ? { termId: filters.termId } : {}),
-          ...(familyOnly
-            ? {
-                OR: [
-                  { scheduleReleasedAt: { not: null } },
-                  {
-                    classReleases: { some: { status: { in: ["published", "revision_required"] } } },
-                  },
-                ],
-              }
-            : {}),
         },
         include: {
           classReleases: true,
@@ -533,12 +662,26 @@ export class AssessmentService {
         throw new NotFoundException({ code: ErrorCode.NOT_FOUND, message: "Exam not found." });
       }
       if (isFamilyOnly(actor.roles)) {
-        const hasAnyPublished = exam.classReleases.some(
+        const scope = await this.getFamilyEnrollmentScope(tx, schoolId, actor, exam.academicYearId);
+        const scopedSubjects = exam.subjects.filter((s) => scope.sectionIds.includes(s.sectionId));
+        const scopedReleases = exam.classReleases
+          .filter((r) => scope.classIds.includes(r.classId))
+          .map(
+            ({ publishedByUserId: _pb, unpublishedReason: _ur, schemeSnapshotJson: _ss, ...r }) =>
+              r,
+          );
+        const hasVisibleRelease = scopedReleases.some(
           (r) => r.status === "published" || r.status === "revision_required",
         );
-        if (!exam.scheduleReleasedAt && !hasAnyPublished) {
+        if (scopedSubjects.length === 0 || (!exam.scheduleReleasedAt && !hasVisibleRelease)) {
           throw new NotFoundException({ code: ErrorCode.NOT_FOUND, message: "Exam not found." });
         }
+        const { scheduleReleasedByUserId: _relBy, ...safeExam } = exam;
+        return {
+          ...safeExam,
+          subjects: scopedSubjects,
+          classReleases: scopedReleases,
+        };
       }
       return exam;
     });
@@ -592,6 +735,18 @@ export class AssessmentService {
         throw new NotFoundException({ code: ErrorCode.NOT_FOUND, message: "Subject not found." });
       }
 
+      const classRelease = await tx.examClassRelease.findUnique({
+        where: { schoolId_examId_classId: { schoolId, examId, classId: section.classId } },
+        select: { status: true },
+      });
+      if (classRelease?.status === "published") {
+        throw new ConflictException({
+          code: ErrorCode.CONFLICT,
+          message:
+            "Cannot add or modify exam subjects while class results are published. Unpublish results first.",
+        });
+      }
+
       const existing = await tx.examSubject.findFirst({
         where: {
           schoolId,
@@ -601,6 +756,35 @@ export class AssessmentService {
           deletedAt: null,
         },
       });
+
+      if (existing) {
+        const markCount = await tx.examMark.count({
+          where: { schoolId, examSubjectId: existing.id },
+        });
+        if (markCount > 0) {
+          const existingPass = existing.passMarks !== null ? Number(existing.passMarks) : null;
+          const nextPass = dto.passMarks ?? null;
+          if (dto.maxMarks !== Number(existing.maxMarks) || nextPass !== existingPass) {
+            throw new ConflictException({
+              code: ErrorCode.CONFLICT,
+              message: "Cannot change maxMarks or passMarks after marks have been entered.",
+            });
+          }
+          const maxAgg = await tx.examMark.aggregate({
+            where: { schoolId, examSubjectId: existing.id, status: "present" },
+            _max: { marksObtained: true },
+          });
+          if (
+            maxAgg._max.marksObtained !== null &&
+            dto.maxMarks < Number(maxAgg._max.marksObtained)
+          ) {
+            throw new BadRequestException({
+              code: ErrorCode.VALIDATION_ERROR,
+              message: "maxMarks cannot be below an already entered mark.",
+            });
+          }
+        }
+      }
 
       const examDate = new Date(`${dto.examDate}T00:00:00.000Z`);
       const record = existing
@@ -658,11 +842,25 @@ export class AssessmentService {
     return this.prisma.withTenant(schoolId, async (tx) => {
       const existing = await tx.examSubject.findFirst({
         where: { id: examSubjectId, examId, schoolId, deletedAt: null },
+        include: { section: { select: { classId: true } } },
       });
       if (!existing) {
         throw new NotFoundException({
           code: ErrorCode.NOT_FOUND,
           message: "Exam subject schedule not found.",
+        });
+      }
+      const classRelease = await tx.examClassRelease.findUnique({
+        where: {
+          schoolId_examId_classId: { schoolId, examId, classId: existing.section.classId },
+        },
+        select: { status: true },
+      });
+      if (classRelease?.status === "published") {
+        throw new ConflictException({
+          code: ErrorCode.CONFLICT,
+          message:
+            "Cannot remove an exam subject while class results are published. Unpublish results first.",
         });
       }
       const markCount = await tx.examMark.count({
@@ -689,6 +887,83 @@ export class AssessmentService {
         },
       });
       return { deleted: true };
+    });
+  }
+
+  async excludeExamSubject(
+    schoolId: string,
+    examId: string,
+    actorUserId: string,
+    dto: ExcludeExamSubjectDto,
+  ) {
+    assertUuid(examId, "Exam");
+    return this.prisma.withTenant(schoolId, async (tx) => {
+      const exam = await tx.exam.findFirst({
+        where: { id: examId, schoolId, deletedAt: null },
+      });
+      if (!exam) {
+        throw new NotFoundException({ code: ErrorCode.NOT_FOUND, message: "Exam not found." });
+      }
+      const section = await tx.section.findFirst({
+        where: {
+          id: dto.sectionId,
+          schoolId,
+          academicYearId: exam.academicYearId,
+          deletedAt: null,
+        },
+      });
+      if (!section) {
+        throw new NotFoundException({
+          code: ErrorCode.NOT_FOUND,
+          message: "Section not found in exam academic year.",
+        });
+      }
+      const subject = await tx.subject.findFirst({
+        where: { id: dto.subjectId, schoolId, deletedAt: null },
+      });
+      if (!subject) {
+        throw new NotFoundException({ code: ErrorCode.NOT_FOUND, message: "Subject not found." });
+      }
+
+      const exclusion = await tx.examSubjectExclusion.upsert({
+        where: {
+          schoolId_examId_sectionId_subjectId: {
+            schoolId,
+            examId,
+            sectionId: dto.sectionId,
+            subjectId: dto.subjectId,
+          },
+        },
+        create: {
+          schoolId,
+          examId,
+          sectionId: dto.sectionId,
+          subjectId: dto.subjectId,
+          reason: dto.reason,
+          excludedByUserId: actorUserId,
+        },
+        update: {
+          reason: dto.reason,
+          excludedByUserId: actorUserId,
+        },
+      });
+
+      await tx.auditLog.create({
+        data: {
+          schoolId,
+          userId: actorUserId,
+          action: "ASSESSMENT.EXAM_SUBJECT_EXCLUDED",
+          resource: "EXAM_SUBJECT_EXCLUSION",
+          resourceId: exclusion.id,
+          payload: {
+            examId,
+            sectionId: dto.sectionId,
+            subjectId: dto.subjectId,
+            reason: dto.reason,
+          },
+        },
+      });
+      return exclusion;
     });
   }
 
@@ -752,6 +1027,7 @@ export class AssessmentService {
         actor,
         examSubject.sectionId,
         examSubject.subjectId,
+        true,
       );
       return tx.examMark.findMany({
         where: { schoolId, examSubjectId },
@@ -799,6 +1075,19 @@ export class AssessmentService {
         examSubject.sectionId,
         examSubject.subjectId,
       );
+
+      // Lock exam_subject and existing exam_marks rows to serialize against concurrent publish/unlock.
+      await tx.$executeRaw`
+        SELECT id FROM exam_subjects
+        WHERE id = ${examSubjectId}::uuid AND school_id = ${schoolId}::uuid
+        FOR UPDATE
+      `;
+      await tx.$executeRaw`
+        SELECT id FROM exam_marks
+        WHERE school_id = ${schoolId}::uuid AND exam_subject_id = ${examSubjectId}::uuid
+        ORDER BY id
+        FOR UPDATE
+      `;
 
       const maxMarks = Number(examSubject.maxMarks);
       const saved = [];
@@ -1075,6 +1364,19 @@ export class AssessmentService {
         });
       }
 
+      // Lock exam_subject and exam_marks rows in deterministic order to serialize against publish.
+      await tx.$executeRaw`
+        SELECT id FROM exam_subjects
+        WHERE id = ${examSubjectId}::uuid AND school_id = ${schoolId}::uuid
+        FOR UPDATE
+      `;
+      await tx.$executeRaw`
+        SELECT id FROM exam_marks
+        WHERE school_id = ${schoolId}::uuid AND exam_subject_id = ${examSubjectId}::uuid
+        ORDER BY id
+        FOR UPDATE
+      `;
+
       const res = await tx.examMark.updateMany({
         where: {
           schoolId,
@@ -1154,6 +1456,7 @@ export class AssessmentService {
         data: {
           schoolId,
           examMarkId: dto.examMarkId,
+          baseVersion: mark.version,
           proposedStatus: dto.proposedStatus,
           proposedMarks: dto.proposedStatus === "present" ? dto.proposedMarks : null,
           reason: dto.reason,
@@ -1259,6 +1562,25 @@ export class AssessmentService {
         });
       }
 
+      await tx.$executeRaw`
+        SELECT id FROM exam_marks
+        WHERE id = ${mod.examMarkId}::uuid AND school_id = ${schoolId}::uuid
+        FOR UPDATE
+      `;
+      const mark = await tx.examMark.findFirstOrThrow({
+        where: { id: mod.examMarkId, schoolId },
+        include: {
+          examSubject: { include: { section: { select: { classId: true } } } },
+        },
+      });
+      if (dto.decision === "approved" && mark.version !== mod.baseVersion) {
+        throw new ConflictException({
+          code: ErrorCode.CONFLICT,
+          message:
+            "Marks have changed since this moderation was requested (version mismatch). Reject this request or raise a new moderation.",
+        });
+      }
+
       const reviewed = await tx.markModeration.update({
         where: { id: moderationId },
         data: {
@@ -1270,7 +1592,6 @@ export class AssessmentService {
       });
 
       if (dto.decision === "approved") {
-        const mark = mod.examMark;
         const oldMarks = mark.marksObtained !== null ? Number(mark.marksObtained) : null;
         const nextMarks =
           mod.proposedStatus === "present" && mod.proposedMarks !== null
@@ -1404,16 +1725,53 @@ export class AssessmentService {
   async listDisputes(schoolId: string, actorUserId: string, permissions: string[]) {
     return this.prisma.withTenant(schoolId, async (tx) => {
       const actor = await this.resolveActor(tx, schoolId, actorUserId, permissions);
-      if (isFamilyOnly(actor.roles)) {
+      if (isStaffAdmin(actor.roles)) {
+        return tx.markDispute.findMany({
+          where: { schoolId },
+          orderBy: { createdAt: "desc" },
+        });
+      }
+      if (actor.roles.includes("teacher")) {
+        const scope = await this.getTeacherAccessibleScope(tx, schoolId, actor.userId);
+        if (scope.sectionIds.size === 0) {
+          return [];
+        }
+        const disputes = await tx.markDispute.findMany({
+          where: {
+            schoolId,
+            examMark: {
+              examSubject: { sectionId: { in: [...scope.sectionIds] } },
+            },
+          },
+          include: {
+            examMark: {
+              select: {
+                examSubject: { select: { sectionId: true, subjectId: true } },
+              },
+            },
+          },
+          orderBy: { createdAt: "desc" },
+        });
+        return disputes
+          .filter((d) => {
+            const { sectionId, subjectId } = d.examMark.examSubject;
+            return (
+              scope.classTeacherSectionIds.has(sectionId) ||
+              scope.subjectKeys.has(`${sectionId}:${subjectId}`)
+            );
+          })
+          .map(({ examMark: _em, ...rest }) => rest);
+      }
+      if (actor.roles.includes("parent") || actor.roles.includes("student")) {
         const studentIds = await this.getAccessibleStudentIdsForFamily(tx, schoolId, actor);
         return tx.markDispute.findMany({
           where: { schoolId, examMark: { studentId: { in: studentIds } } },
           orderBy: { createdAt: "desc" },
         });
       }
-      return tx.markDispute.findMany({
-        where: { schoolId },
-        orderBy: { createdAt: "desc" },
+      throw new ForbiddenException({
+        code: ErrorCode.FORBIDDEN_INSUFFICIENT_PERMISSIONS,
+        message: "You do not have permission to view mark disputes.",
       });
     });
   }
@@ -1475,6 +1833,7 @@ export class AssessmentService {
           data: {
             schoolId,
             examMarkId: dispute.examMarkId,
+            baseVersion: dispute.examMark.version,
             proposedStatus: dto.proposedStatus,
             proposedMarks: dto.proposedStatus === "present" ? dto.proposedMarks : null,
             reason: `Dispute ${dispute.id}: ${dto.resolutionNote}`,
@@ -1544,6 +1903,17 @@ export class AssessmentService {
       }
       const sectionIds = sections.map((s) => s.id);
 
+      // Lock exam_subjects first, then exam_marks (same order as saveSubjectMarks/unlockSubjectMarks)
+      await tx.$executeRaw`
+        SELECT id FROM exam_subjects
+        WHERE school_id = ${schoolId}::uuid
+          AND exam_id = ${examId}::uuid
+          AND section_id = ANY(${sectionIds}::uuid[])
+          AND deleted_at IS NULL
+        ORDER BY id
+        FOR UPDATE
+      `;
+
       const examSubjects = await tx.examSubject.findMany({
         where: { schoolId, examId, sectionId: { in: sectionIds }, deletedAt: null },
       });
@@ -1551,6 +1921,40 @@ export class AssessmentService {
         throw new BadRequestException({
           code: ErrorCode.VALIDATION_ERROR,
           message: "No exam subjects are scheduled for this class.",
+        });
+      }
+
+      const emptySections = sections.filter(
+        (sec) => !examSubjects.some((es) => es.sectionId === sec.id),
+      );
+      if (emptySections.length > 0) {
+        throw new ConflictException({
+          code: ErrorCode.CONFLICT,
+          message: `Cannot publish class results: section(s) ${emptySections.map((s) => s.name).join(", ")} have no exam subjects scheduled.`,
+        });
+      }
+
+      const [curriculumLinks, exclusions] = await Promise.all([
+        tx.sectionSubject.findMany({
+          where: { schoolId, sectionId: { in: sectionIds }, deletedAt: null },
+          select: { sectionId: true, subjectId: true },
+        }),
+        tx.examSubjectExclusion.findMany({
+          where: { schoolId, examId, sectionId: { in: sectionIds } },
+          select: { sectionId: true, subjectId: true },
+        }),
+      ]);
+      const scheduledKeys = new Set(examSubjects.map((es) => `${es.sectionId}:${es.subjectId}`));
+      const excludedKeys = new Set(exclusions.map((ex) => `${ex.sectionId}:${ex.subjectId}`));
+      const missingCurriculum = curriculumLinks.filter(
+        (cl) =>
+          !scheduledKeys.has(`${cl.sectionId}:${cl.subjectId}`) &&
+          !excludedKeys.has(`${cl.sectionId}:${cl.subjectId}`),
+      );
+      if (missingCurriculum.length > 0) {
+        throw new ConflictException({
+          code: ErrorCode.CONFLICT,
+          message: `Cannot publish class results: ${missingCurriculum.length} curriculum subject(s) are missing from the exam without an exclusion record.`,
         });
       }
 
@@ -1572,6 +1976,13 @@ export class AssessmentService {
       }
 
       const examSubjectIds = examSubjects.map((es) => es.id);
+      await tx.$executeRaw`
+        SELECT id FROM exam_marks
+        WHERE school_id = ${schoolId}::uuid
+          AND exam_subject_id = ANY(${examSubjectIds}::uuid[])
+        ORDER BY id
+        FOR UPDATE
+      `;
       const allMarks = await tx.examMark.findMany({
         where: { schoolId, examSubjectId: { in: examSubjectIds } },
       });
@@ -1774,12 +2185,61 @@ export class AssessmentService {
 
     return this.prisma.withTenant(schoolId, async (tx) => {
       const actor = await this.resolveActor(tx, schoolId, actorUserId, permissions);
+      const exam = await tx.exam.findFirst({
+        where: { id: examId, schoolId, deletedAt: null },
+        select: { academicYearId: true },
+      });
+      if (!exam) {
+        throw new NotFoundException({ code: ErrorCode.NOT_FOUND, message: "Exam not found." });
+      }
       const release = await tx.examClassRelease.findUnique({
         where: { schoolId_examId_classId: { schoolId, examId, classId } },
       });
 
-      const familyOnly = isFamilyOnly(actor.roles);
-      if (familyOnly) {
+      if (isStaffAdmin(actor.roles)) {
+        const rows = await tx.examStudentResult.findMany({
+          where: { schoolId, examId, classId },
+          orderBy: [{ classRank: "asc" }, { studentId: "asc" }],
+        });
+        return {
+          releaseStatus: (release?.status ?? "unpublished") as
+            | "unpublished"
+            | "published"
+            | "revision_required",
+          unpublishedReason: release?.unpublishedReason ?? null,
+          results: rows,
+        };
+      }
+
+      if (actor.roles.includes("teacher")) {
+        const scope = await this.getTeacherAccessibleScope(
+          tx,
+          schoolId,
+          actor.userId,
+          exam.academicYearId,
+        );
+        const rows =
+          scope.sectionIds.size === 0
+            ? []
+            : await tx.examStudentResult.findMany({
+                where: {
+                  schoolId,
+                  examId,
+                  classId,
+                  sectionId: { in: [...scope.sectionIds] },
+                },
+                orderBy: [{ classRank: "asc" }, { studentId: "asc" }],
+              });
+        return {
+          releaseStatus: (release?.status ?? "unpublished") as
+            | "unpublished"
+            | "published"
+            | "revision_required",
+          results: rows,
+        };
+      }
+
+      if (actor.roles.includes("parent") || actor.roles.includes("student")) {
         if (!release || release.status === "unpublished") {
           throw new ConflictException({
             code: ErrorCode.RESULTS_NOT_PUBLISHED,
@@ -1805,37 +2265,29 @@ export class AssessmentService {
         };
       }
 
-      const rows = await tx.examStudentResult.findMany({
-        where: { schoolId, examId, classId },
-        orderBy: [{ classRank: "asc" }, { studentId: "asc" }],
+      throw new ForbiddenException({
+        code: ErrorCode.FORBIDDEN_INSUFFICIENT_PERMISSIONS,
+        message: "You do not have permission to view exam results.",
       });
-      return {
-        releaseStatus: (release?.status ?? "unpublished") as
-          | "unpublished"
-          | "published"
-          | "revision_required",
-        unpublishedReason: release?.unpublishedReason ?? null,
-        results: rows,
-      };
     });
   }
 
-  async getTermWeightedResults(
+  async setTermGradingScheme(
     schoolId: string,
     termId: string,
-    classId: string,
-    gradingSchemeId: string,
     actorUserId: string,
-    permissions: string[],
+    dto: SetTermGradingSchemeDto,
   ) {
     assertUuid(termId, "Term");
-    assertUuid(classId, "Class");
-    assertUuid(gradingSchemeId, "Grading scheme");
-
     return this.prisma.withTenant(schoolId, async (tx) => {
-      const actor = await this.resolveActor(tx, schoolId, actorUserId, permissions);
+      const term = await tx.term.findFirst({
+        where: { id: termId, schoolId, deletedAt: null },
+      });
+      if (!term) {
+        throw new NotFoundException({ code: ErrorCode.NOT_FOUND, message: "Term not found." });
+      }
       const scheme = await tx.gradingScheme.findFirst({
-        where: { id: gradingSchemeId, schoolId, deletedAt: null },
+        where: { id: dto.gradingSchemeId, schoolId, deletedAt: null },
         include: { bands: { orderBy: { minPercentage: "desc" } } },
       });
       if (!scheme) {
@@ -1844,25 +2296,109 @@ export class AssessmentService {
           message: "Grading scheme not found.",
         });
       }
+      const snapshot = this.toSchemeConfig(scheme) as unknown as Prisma.InputJsonValue;
+      const updated = await tx.term.update({
+        where: { id: termId },
+        data: {
+          gradingSchemeId: scheme.id,
+          schemeSnapshotJson: snapshot,
+        },
+      });
+      await tx.auditLog.create({
+        data: {
+          schoolId,
+          userId: actorUserId,
+          action: "ASSESSMENT.TERM_GRADING_SCHEME_SET",
+          resource: "TERM",
+          resourceId: termId,
+          payload: { gradingSchemeId: scheme.id },
+        },
+      });
+      return updated;
+    });
+  }
+
+  async getTermWeightedResults(
+    schoolId: string,
+    termId: string,
+    classId: string,
+    actorUserId: string,
+    permissions: string[],
+  ) {
+    assertUuid(termId, "Term");
+    assertUuid(classId, "Class");
+
+    return this.prisma.withTenant(schoolId, async (tx) => {
+      const actor = await this.resolveActor(tx, schoolId, actorUserId, permissions);
+      const isAdmin = isStaffAdmin(actor.roles);
+      const isTeacher = !isAdmin && actor.roles.includes("teacher");
+      const isFamily =
+        !isAdmin &&
+        !isTeacher &&
+        (actor.roles.includes("parent") || actor.roles.includes("student"));
+      if (!isAdmin && !isTeacher && !isFamily) {
+        throw new ForbiddenException({
+          code: ErrorCode.FORBIDDEN_INSUFFICIENT_PERMISSIONS,
+          message: "You do not have permission to view term results.",
+        });
+      }
+
+      const term = await tx.term.findFirst({
+        where: { id: termId, schoolId, deletedAt: null },
+        select: { id: true, academicYearId: true, schemeSnapshotJson: true },
+      });
+      if (!term) {
+        throw new NotFoundException({ code: ErrorCode.NOT_FOUND, message: "Term not found." });
+      }
+      if (!term.schemeSnapshotJson) {
+        throw new ConflictException({
+          code: ErrorCode.CONFLICT,
+          message: "Term grading scheme has not been configured for this term.",
+        });
+      }
+      const schemeSnapshot = term.schemeSnapshotJson as unknown as GradingSchemeConfig;
 
       const exams = await tx.exam.findMany({
         where: {
           schoolId,
           termId,
           deletedAt: null,
-          classReleases: { some: { classId, status: "published" } },
+          subjects: {
+            some: {
+              deletedAt: null,
+              section: { classId, deletedAt: null },
+            },
+          },
         },
         include: {
+          classReleases: { where: { schoolId, classId } },
           studentResults: { where: { schoolId, classId } },
         },
       });
 
       if (exams.length === 0) {
-        return { results: [] };
+        return {
+          termStatus: "incomplete" as const,
+          message: "No exams scheduled for this class in this term.",
+          publishedExamCount: 0,
+          totalExamCount: 0,
+          results: [],
+        };
+      }
+
+      const publishedExams = exams.filter((e) => e.classReleases[0]?.status === "published");
+      if (publishedExams.length < exams.length) {
+        return {
+          termStatus: "incomplete" as const,
+          message: "Term results will be available once all exams in the term are published.",
+          publishedExamCount: publishedExams.length,
+          totalExamCount: exams.length,
+          results: [],
+        };
       }
 
       try {
-        validateTermExamWeights(exams.map((e) => Number(e.weightage)));
+        validateTermExamWeights(publishedExams.map((e) => Number(e.weightage)));
       } catch (err) {
         throw new BadRequestException({
           code: ErrorCode.VALIDATION_ERROR,
@@ -1874,7 +2410,7 @@ export class AssessmentService {
         string,
         Array<{ studentId: string; weightage: number; percentage: number | null; passed: boolean }>
       >();
-      for (const exam of exams) {
+      for (const exam of publishedExams) {
         for (const res of exam.studentResults) {
           const list = byStudent.get(res.studentId) ?? [];
           list.push({
@@ -1887,14 +2423,43 @@ export class AssessmentService {
         }
       }
 
-      let computed = computeTermWeightedResults(byStudent, this.toSchemeConfig(scheme));
-      if (isFamilyOnly(actor.roles)) {
+      let computed = computeTermWeightedResults(byStudent, schemeSnapshot);
+      if (isTeacher) {
+        const scope = await this.getTeacherAccessibleScope(
+          tx,
+          schoolId,
+          actor.userId,
+          term.academicYearId,
+        );
+        if (scope.sectionIds.size === 0) {
+          computed = [];
+        } else {
+          const enrolled = await tx.enrollment.findMany({
+            where: {
+              schoolId,
+              academicYearId: term.academicYearId,
+              sectionId: { in: [...scope.sectionIds] },
+              status: "active",
+              deletedAt: null,
+            },
+            select: { studentId: true },
+          });
+          const allowedStudents = new Set(enrolled.map((e) => e.studentId));
+          computed = computed.filter((r) => allowedStudents.has(r.studentId));
+        }
+      } else if (isFamily) {
         const studentIds = new Set(
           await this.getAccessibleStudentIdsForFamily(tx, schoolId, actor),
         );
         computed = computed.filter((r) => studentIds.has(r.studentId));
       }
-      return { results: computed };
+      return {
+        termStatus: "complete" as const,
+        message: null,
+        publishedExamCount: publishedExams.length,
+        totalExamCount: exams.length,
+        results: computed,
+      };
     });
   }
 }

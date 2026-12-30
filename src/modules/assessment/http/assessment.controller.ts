@@ -30,6 +30,8 @@ import {
   CreateModerationSchema,
   ExamResultsQueryDto,
   ExamResultsQuerySchema,
+  ExcludeExamSubjectDto,
+  ExcludeExamSubjectSchema,
   ListExamsQueryDto,
   ListExamsQuerySchema,
   LockSubjectMarksDto,
@@ -42,6 +44,8 @@ import {
   ReviewModerationSchema,
   SaveSubjectMarksDto,
   SaveSubjectMarksSchema,
+  SetTermGradingSchemeDto,
+  SetTermGradingSchemeSchema,
   TermWeightedResultsQueryDto,
   TermWeightedResultsQuerySchema,
   UnlockSubjectMarksDto,
@@ -200,6 +204,27 @@ export class AssessmentController {
       examId,
       examSubjectId,
       req.user.userId,
+    );
+  }
+
+  @Post("exams/:examId/excluded-subjects")
+  @RequirePermission("assessment.exam.write")
+  @AuditHandledInTransaction("AssessmentService writes exam subject exclusion to audit_logs")
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary: "Record explicit exclusion of a curriculum subject from an exam section",
+  })
+  @ApiResponse({ status: 200 })
+  async excludeExamSubject(
+    @Req() req: AuthenticatedRequest,
+    @Param("examId") examId: string,
+    @Body(new ZodValidationPipe(ExcludeExamSubjectSchema)) dto: ExcludeExamSubjectDto,
+  ) {
+    return this.assessmentService.excludeExamSubject(
+      req.user.schoolId,
+      examId,
+      req.user.userId,
+      dto,
     );
   }
 
@@ -465,6 +490,26 @@ export class AssessmentController {
     );
   }
 
+  @Put("terms/:termId/grading-scheme")
+  @RequirePermission("assessment.exam.write")
+  @AuditHandledInTransaction(
+    "AssessmentService writes term grading scheme config & snapshot to audit_logs",
+  )
+  @ApiOperation({ summary: "Set and snapshot the fixed grading scheme for term weighted results" })
+  @ApiResponse({ status: 200 })
+  async setTermGradingScheme(
+    @Req() req: AuthenticatedRequest,
+    @Param("termId") termId: string,
+    @Body(new ZodValidationPipe(SetTermGradingSchemeSchema)) dto: SetTermGradingSchemeDto,
+  ) {
+    return this.assessmentService.setTermGradingScheme(
+      req.user.schoolId,
+      termId,
+      req.user.userId,
+      dto,
+    );
+  }
+
   @Get("terms/:termId/results")
   @RequirePermission("assessment.exam.read")
   @ApiOperation({ summary: "Get term weighted results combining published class exams" })
@@ -480,7 +525,6 @@ export class AssessmentController {
       req.user.schoolId,
       termId,
       query.classId,
-      query.gradingSchemeId,
       req.user.userId,
       perms,
     );

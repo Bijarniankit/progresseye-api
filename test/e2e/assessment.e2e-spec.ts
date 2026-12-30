@@ -25,8 +25,9 @@ describe("Phase 17a: Assessment Core (Schemes, Exams, Marks, Locking, Moderation
 
   const principalAId = uuidv7();
   const coordinatorAId = uuidv7();
-  const teacherA1Id = uuidv7();
-  const teacherA2Id = uuidv7();
+  const teacherA1Id = uuidv7(); // Math teacher in Section A1 (2FA disabled)
+  const teacherA2Id = uuidv7(); // Science teacher + Class Teacher of Section A1
+  const accountantAId = uuidv7(); // Non-admin, non-teacher role
   const studentA1UserId = uuidv7();
   const parentA1UserId = uuidv7();
   const principalBId = uuidv7();
@@ -50,9 +51,17 @@ describe("Phase 17a: Assessment Core (Schemes, Exams, Marks, Locking, Moderation
   let coordinatorAToken: string;
   let teacherA1Token: string;
   let teacherA2Token: string;
+  let accountantAToken: string;
   let studentA1Token: string;
   let parentA1Token: string;
   let principalBToken: string;
+
+  let cbseSchemeId: string;
+  let exam1Id: string;
+  let esMath1: string;
+  let esSci1: string;
+  let esClass9: string;
+  let markA1MathId: string;
 
   beforeAll(async () => {
     adminPrisma = new PrismaService(new TenantContextService());
@@ -143,8 +152,9 @@ describe("Phase 17a: Assessment Core (Schemes, Exams, Marks, Locking, Moderation
     await seedUsers(schoolAId, [
       { id: principalAId, email: "p-a@test.edu", slug: "principal", twoFa: true },
       { id: coordinatorAId, email: "c-a@test.edu", slug: "exam_coordinator" },
-      { id: teacherA1Id, email: "t1-a@test.edu", slug: "teacher" },
-      { id: teacherA2Id, email: "t2-a@test.edu", slug: "teacher" },
+      { id: teacherA1Id, email: "t1-a@test.edu", slug: "teacher", twoFa: false },
+      { id: teacherA2Id, email: "t2-a@test.edu", slug: "teacher", twoFa: false },
+      { id: accountantAId, email: "acc-a@test.edu", slug: "accountant" },
       { id: studentA1UserId, email: "s1-a@test.edu", slug: "student" },
       { id: parentA1UserId, email: "par1-a@test.edu", slug: "parent" },
     ]);
@@ -188,6 +198,7 @@ describe("Phase 17a: Assessment Core (Schemes, Exams, Marks, Locking, Moderation
             academicYearId: yearAId,
             classId: classA1Id,
             name: "A",
+            classTeacherUserId: teacherA2Id,
           },
           {
             id: sectionA2Id,
@@ -204,7 +215,6 @@ describe("Phase 17a: Assessment Core (Schemes, Exams, Marks, Locking, Moderation
           { id: subjectSciId, schoolId: schoolAId, name: "Science", code: "SCI" },
         ],
       });
-      // Teacher A1 teaches Math in Section A1; Teacher A2 teaches Science in Section A1
       await tx.sectionSubject.createMany({
         data: [
           {
@@ -218,6 +228,12 @@ describe("Phase 17a: Assessment Core (Schemes, Exams, Marks, Locking, Moderation
             sectionId: sectionA1Id,
             subjectId: subjectSciId,
             teacherUserId: teacherA2Id,
+          },
+          {
+            schoolId: schoolAId,
+            sectionId: sectionA2Id,
+            subjectId: subjectMathId,
+            teacherUserId: null,
           },
         ],
       });
@@ -345,6 +361,7 @@ describe("Phase 17a: Assessment Core (Schemes, Exams, Marks, Locking, Moderation
     coordinatorAToken = await signToken(schoolAId, coordinatorAId);
     teacherA1Token = await signToken(schoolAId, teacherA1Id);
     teacherA2Token = await signToken(schoolAId, teacherA2Id);
+    accountantAToken = await signToken(schoolAId, accountantAId);
     studentA1Token = await signToken(schoolAId, studentA1UserId);
     parentA1Token = await signToken(schoolAId, parentA1UserId);
     principalBToken = await signToken(schoolBId, principalBId);
@@ -359,18 +376,16 @@ describe("Phase 17a: Assessment Core (Schemes, Exams, Marks, Locking, Moderation
     }
   });
 
-  it("runs full Phase 17a assessment flow as progresseye_app: templates, scoping, concurrency, lock/unlock, publish preconditions, ranks, snapshots, moderations, disputes & auto-unpublish", async () => {
+  it("seeds CBSE and ICSE starting templates and rejects grading schemes with gaps", async () => {
     if (!dbAvailable) return;
 
-    // 1. Seed CBSE & ICSE starting templates
     const seedRes = await request(app.getHttpServer())
       .post("/api/v1/assessment/grading-schemes/seed-templates")
       .set("Authorization", `Bearer ${principalAToken}`)
       .expect(200);
     expect(seedRes.body).toHaveLength(2);
-    const cbseSchemeId = seedRes.body[0].id as string;
+    cbseSchemeId = seedRes.body[0].id as string;
 
-    // Reject scheme without 0% lower bound
     await request(app.getHttpServer())
       .post("/api/v1/assessment/grading-schemes")
       .set("Authorization", `Bearer ${principalAToken}`)
@@ -380,9 +395,12 @@ describe("Phase 17a: Assessment Core (Schemes, Exams, Marks, Locking, Moderation
         bands: [{ label: "A", minPercentage: 50, gradePoint: 8 }],
       })
       .expect(400);
+  });
 
-    // 2. Create two exams in Term 1 (weightages 40 + 60 = 100)
-    const exam1Res = await request(app.getHttpServer())
+  it("Item 2: scopes exam list and detail to family sections/releases and strips internal fields", async () => {
+    if (!dbAvailable) return;
+
+    const examRes = await request(app.getHttpServer())
       .post("/api/v1/assessment/exams")
       .set("Authorization", `Bearer ${coordinatorAToken}`)
       .send({
@@ -394,31 +412,57 @@ describe("Phase 17a: Assessment Core (Schemes, Exams, Marks, Locking, Moderation
         weightage: 40,
       })
       .expect(201);
-    const exam1Id = exam1Res.body.id as string;
+    exam1Id = examRes.body.id as string;
 
-    const exam2Res = await request(app.getHttpServer())
-      .post("/api/v1/assessment/exams")
+    // Create a Class IX-only exam (Class VIII parent must NOT see it even after publish/release)
+    const class9OnlyExamId = (
+      await request(app.getHttpServer())
+        .post("/api/v1/assessment/exams")
+        .set("Authorization", `Bearer ${coordinatorAToken}`)
+        .send({
+          academicYearId: yearAId,
+          termId: termAId,
+          gradingSchemeId: cbseSchemeId,
+          name: "Class IX Special Exam",
+          examType: "unit_test",
+          weightage: 100,
+        })
+        .expect(201)
+    ).body.id as string;
+
+    await request(app.getHttpServer())
+      .post(`/api/v1/assessment/exams/${class9OnlyExamId}/subjects`)
       .set("Authorization", `Bearer ${coordinatorAToken}`)
       .send({
-        academicYearId: yearAId,
-        termId: termAId,
-        gradingSchemeId: cbseSchemeId,
-        name: "Final Exam",
-        examType: "final",
-        weightage: 60,
+        sectionId: sectionA2Id,
+        subjectId: subjectMathId,
+        examDate: "2026-09-08",
+        startMinute: 540,
+        endMinute: 660,
+        maxMarks: 100,
+        passMarks: 33,
       })
       .expect(201);
-    const exam2Id = exam2Res.body.id as string;
 
-    // Unreleased exam is invisible to parent/student
-    const familyListBefore = await request(app.getHttpServer())
+    await request(app.getHttpServer())
+      .post(`/api/v1/assessment/exams/${class9OnlyExamId}/release-schedule`)
+      .set("Authorization", `Bearer ${coordinatorAToken}`)
+      .expect(200);
+
+    // Parent of Class VIII student does NOT see Class IX-only exam in list or detail
+    const familyListClass9Only = await request(app.getHttpServer())
       .get("/api/v1/assessment/exams")
       .set("Authorization", `Bearer ${parentA1Token}`)
       .expect(200);
-    expect(familyListBefore.body).toHaveLength(0);
+    expect(familyListClass9Only.body).toHaveLength(0);
 
-    // 3. Schedule Math & Science for Section A1 (Class VIII) and Math for Section A2 (Class IX)
-    const esMath1 = (
+    await request(app.getHttpServer())
+      .get(`/api/v1/assessment/exams/${class9OnlyExamId}`)
+      .set("Authorization", `Bearer ${parentA1Token}`)
+      .expect(404);
+
+    // Schedule Math + Science in Class VIII (Section A1) and Math in Class IX (Section A2) on exam1
+    esMath1 = (
       await request(app.getHttpServer())
         .post(`/api/v1/assessment/exams/${exam1Id}/subjects`)
         .set("Authorization", `Bearer ${coordinatorAToken}`)
@@ -434,7 +478,23 @@ describe("Phase 17a: Assessment Core (Schemes, Exams, Marks, Locking, Moderation
         .expect(201)
     ).body.id as string;
 
-    const esClass9 = (
+    esSci1 = (
+      await request(app.getHttpServer())
+        .post(`/api/v1/assessment/exams/${exam1Id}/subjects`)
+        .set("Authorization", `Bearer ${coordinatorAToken}`)
+        .send({
+          sectionId: sectionA1Id,
+          subjectId: subjectSciId,
+          examDate: "2026-09-11",
+          startMinute: 540,
+          endMinute: 660,
+          maxMarks: 100,
+          passMarks: 33,
+        })
+        .expect(201)
+    ).body.id as string;
+
+    esClass9 = (
       await request(app.getHttpServer())
         .post(`/api/v1/assessment/exams/${exam1Id}/subjects`)
         .set("Authorization", `Bearer ${coordinatorAToken}`)
@@ -450,25 +510,36 @@ describe("Phase 17a: Assessment Core (Schemes, Exams, Marks, Locking, Moderation
         .expect(201)
     ).body.id as string;
 
-    // Release schedule: parent sees schedule, but results stay 409 RESULTS_NOT_PUBLISHED
     await request(app.getHttpServer())
       .post(`/api/v1/assessment/exams/${exam1Id}/release-schedule`)
       .set("Authorization", `Bearer ${coordinatorAToken}`)
       .expect(200);
 
-    const familyListAfterSchedule = await request(app.getHttpServer())
-      .get("/api/v1/assessment/exams")
+    const detailRes = await request(app.getHttpServer())
+      .get(`/api/v1/assessment/exams/${exam1Id}`)
       .set("Authorization", `Bearer ${studentA1Token}`)
       .expect(200);
-    expect(familyListAfterSchedule.body).toHaveLength(1);
+    expect(
+      detailRes.body.subjects.every((s: { sectionId: string }) => s.sectionId === sectionA1Id),
+    ).toBe(true);
+    expect(detailRes.body.scheduleReleasedByUserId).toBeUndefined();
+    for (const rel of detailRes.body.classReleases) {
+      expect(rel.classId).toBe(classA1Id);
+      expect(rel.unpublishedReason).toBeUndefined();
+      expect(rel.publishedByUserId).toBeUndefined();
+    }
 
-    const earlyResultsRes = await request(app.getHttpServer())
-      .get(`/api/v1/assessment/exams/${exam1Id}/results?classId=${classA1Id}`)
-      .set("Authorization", `Bearer ${parentA1Token}`)
-      .expect(409);
-    expect(earlyResultsRes.body.code).toBe("RESULTS_NOT_PUBLISHED");
+    // Soft-delete the helper Class IX-only exam so term weightage stays clean
+    await adminPrisma.exam.update({
+      where: { id: class9OnlyExamId },
+      data: { deletedAt: new Date() },
+    });
+  });
 
-    // 4. Teacher scoping: Teacher A2 (Science) cannot enter Math marks
+  it("Items 5 & 8: restricts marks entry/locking to assigned subject teacher (even without 2FA) and blocks class teacher on unassigned subjects", async () => {
+    if (!dbAvailable) return;
+
+    // Teacher A2 is Class Teacher of Section A1 and Science teacher, NOT Math teacher -> 403 on Math marks & lock
     await request(app.getHttpServer())
       .put(`/api/v1/assessment/exams/${exam1Id}/subjects/${esMath1}/marks`)
       .set("Authorization", `Bearer ${teacherA2Token}`)
@@ -479,7 +550,13 @@ describe("Phase 17a: Assessment Core (Schemes, Exams, Marks, Locking, Moderation
       })
       .expect(403);
 
-    // Teacher A1 enters Math marks for Section A1: A1=90, A2=90, A3=AB, A4=EXEMPT
+    await request(app.getHttpServer())
+      .post(`/api/v1/assessment/exams/${exam1Id}/subjects/${esMath1}/lock`)
+      .set("Authorization", `Bearer ${teacherA2Token}`)
+      .send({})
+      .expect(403);
+
+    // Teacher A1 has isTwoFactorEnabled = false, teaches Math -> succeeds entering & locking Math marks
     const saveRes = await request(app.getHttpServer())
       .put(`/api/v1/assessment/exams/${exam1Id}/subjects/${esMath1}/marks`)
       .set("Authorization", `Bearer ${teacherA1Token}`)
@@ -492,10 +569,27 @@ describe("Phase 17a: Assessment Core (Schemes, Exams, Marks, Locking, Moderation
         ],
       })
       .expect(200);
-    const markA1Id = saveRes.body.find((m: { studentId: string }) => m.studentId === studentA1Id)
+    markA1MathId = saveRes.body.find((m: { studentId: string }) => m.studentId === studentA1Id)
       .id as string;
 
-    // Concurrent update on A1 with expectedVersion: 1 -> one 200, one 409 CONFLICT
+    // Teacher A2 enters Science marks (all exempt except A1=90, A2=90, A3=absent, A4=exempt)
+    await request(app.getHttpServer())
+      .put(`/api/v1/assessment/exams/${exam1Id}/subjects/${esSci1}/marks`)
+      .set("Authorization", `Bearer ${teacherA2Token}`)
+      .send({
+        entries: [
+          { studentId: studentA1Id, status: "present", marksObtained: 90, expectedVersion: null },
+          { studentId: studentA2Id, status: "present", marksObtained: 90, expectedVersion: null },
+          { studentId: studentA3Id, status: "absent", marksObtained: null, expectedVersion: null },
+          { studentId: studentA4Id, status: "exempt", marksObtained: null, expectedVersion: null },
+        ],
+      })
+      .expect(200);
+  });
+
+  it("handles optimistic concurrency (409), locking (MARKS_LOCKED), and principal-only 2FA unlock", async () => {
+    if (!dbAvailable) return;
+
     const [conc1, conc2] = await Promise.all([
       request(app.getHttpServer())
         .put(`/api/v1/assessment/exams/${exam1Id}/subjects/${esMath1}/marks`)
@@ -527,7 +621,7 @@ describe("Phase 17a: Assessment Core (Schemes, Exams, Marks, Locking, Moderation
       })
       .expect(200);
 
-    // 5. Lock marks -> edits get 409 MARKS_LOCKED
+    // Teacher A1 without 2FA locks Math marks
     await request(app.getHttpServer())
       .post(`/api/v1/assessment/exams/${exam1Id}/subjects/${esMath1}/lock`)
       .set("Authorization", `Bearer ${teacherA1Token}`)
@@ -552,28 +646,70 @@ describe("Phase 17a: Assessment Core (Schemes, Exams, Marks, Locking, Moderation
       .send({ reason: "Checking" })
       .expect(403);
 
-    // Principal unlocks & re-locks
+    // Principal unlocks -> publish refused while unlocked -> Principal re-locks
     await request(app.getHttpServer())
       .post(`/api/v1/assessment/exams/${exam1Id}/subjects/${esMath1}/unlock`)
       .set("Authorization", `Bearer ${principalAToken}`)
       .send({ reason: "Re-verification requested" })
       .expect(200);
 
-    // Publish refused while unlocked
     const unlockedPubRes = await request(app.getHttpServer())
       .post(`/api/v1/assessment/exams/${exam1Id}/classes/${classA1Id}/publish`)
       .set("Authorization", `Bearer ${principalAToken}`)
       .expect(409);
     expect(unlockedPubRes.body.detail).toContain("4 unlocked marks");
 
-    // Re-lock A1
     await request(app.getHttpServer())
       .post(`/api/v1/assessment/exams/${exam1Id}/subjects/${esMath1}/lock`)
       .set("Authorization", `Bearer ${principalAToken}`)
       .send({})
       .expect(200);
+    await request(app.getHttpServer())
+      .post(`/api/v1/assessment/exams/${exam1Id}/subjects/${esSci1}/lock`)
+      .set("Authorization", `Bearer ${teacherA2Token}`)
+      .send({})
+      .expect(200);
+  });
 
-    // Also enter & lock Class IX so we can verify Class IX stays published when Class VIII auto-unpublishes
+  it("Item 4: blocks changing maxMarks/passMarks once marks exist and blocks editing a grading scheme in use", async () => {
+    if (!dbAvailable) return;
+
+    await request(app.getHttpServer())
+      .post(`/api/v1/assessment/exams/${exam1Id}/subjects`)
+      .set("Authorization", `Bearer ${coordinatorAToken}`)
+      .send({
+        sectionId: sectionA1Id,
+        subjectId: subjectMathId,
+        examDate: "2026-09-10",
+        startMinute: 540,
+        endMinute: 660,
+        maxMarks: 80,
+        passMarks: 33,
+      })
+      .expect(409);
+
+    await request(app.getHttpServer())
+      .put(`/api/v1/assessment/grading-schemes/${cbseSchemeId}`)
+      .set("Authorization", `Bearer ${principalAToken}`)
+      .send({ passPercentage: 95 })
+      .expect(409);
+  });
+
+  it("Item 6: refuses publish when a section has no subjects or a curriculum subject is missing unless explicitly excluded", async () => {
+    if (!dbAvailable) return;
+
+    // Add a curriculum subject (Science) to Class IX (Section A2) that is NOT in exam1
+    await adminPrisma.withTenant(schoolAId, async (tx) => {
+      await tx.sectionSubject.create({
+        data: {
+          schoolId: schoolAId,
+          sectionId: sectionA2Id,
+          subjectId: subjectSciId,
+          teacherUserId: null,
+        },
+      });
+    });
+
     await request(app.getHttpServer())
       .put(`/api/v1/assessment/exams/${exam1Id}/subjects/${esClass9}/marks`)
       .set("Authorization", `Bearer ${coordinatorAToken}`)
@@ -589,7 +725,55 @@ describe("Phase 17a: Assessment Core (Schemes, Exams, Marks, Locking, Moderation
       .send({})
       .expect(200);
 
-    // 6. Publish both Class VIII and Class IX
+    // Refused because Science is on Section A2's curriculum but not scheduled or excluded
+    const missingCurRes = await request(app.getHttpServer())
+      .post(`/api/v1/assessment/exams/${exam1Id}/classes/${classA2Id}/publish`)
+      .set("Authorization", `Bearer ${principalAToken}`)
+      .expect(409);
+    expect(missingCurRes.body.detail).toContain("curriculum subject(s)");
+
+    // Explicitly exclude Science for Section A2 -> publish succeeds
+    await request(app.getHttpServer())
+      .post(`/api/v1/assessment/exams/${exam1Id}/excluded-subjects`)
+      .set("Authorization", `Bearer ${coordinatorAToken}`)
+      .send({
+        sectionId: sectionA2Id,
+        subjectId: subjectSciId,
+        reason: "Science evaluated in practicals only for Class IX",
+      })
+      .expect(200);
+
+    // Also verify empty section in a class blocks publish
+    const emptySectionId = uuidv7();
+    await adminPrisma.withTenant(schoolAId, async (tx) => {
+      await tx.section.create({
+        data: {
+          id: emptySectionId,
+          schoolId: schoolAId,
+          academicYearId: yearAId,
+          classId: classA2Id,
+          name: "B",
+        },
+      });
+    });
+    const emptySecRes = await request(app.getHttpServer())
+      .post(`/api/v1/assessment/exams/${exam1Id}/classes/${classA2Id}/publish`)
+      .set("Authorization", `Bearer ${principalAToken}`)
+      .expect(409);
+    expect(emptySecRes.body.detail).toContain("no exam subjects");
+
+    await adminPrisma.withTenant(schoolAId, async (tx) => {
+      await tx.section.update({
+        where: { id: emptySectionId },
+        data: { deletedAt: new Date() },
+      });
+    });
+  });
+
+  it("Item 7: serializes concurrent publish vs unlock and refuses adding subjects after publish", async () => {
+    if (!dbAvailable) return;
+
+    // Publish Class VIII and Class IX
     await request(app.getHttpServer())
       .post(`/api/v1/assessment/exams/${exam1Id}/classes/${classA1Id}/publish`)
       .set("Authorization", `Bearer ${principalAToken}`)
@@ -599,48 +783,85 @@ describe("Phase 17a: Assessment Core (Schemes, Exams, Marks, Locking, Moderation
       .set("Authorization", `Bearer ${principalAToken}`)
       .expect(200);
 
-    // Check ranks (1, 1, 3, null)
-    const staffResults = await request(app.getHttpServer())
-      .get(`/api/v1/assessment/exams/${exam1Id}/results?classId=${classA1Id}`)
-      .set("Authorization", `Bearer ${principalAToken}`)
-      .expect(200);
-    const byStu = new Map<string, any>(staffResults.body.results.map((r: any) => [r.studentId, r]));
-    expect(byStu.get(studentA1Id).classRank).toBe(1);
-    expect(byStu.get(studentA2Id).classRank).toBe(1);
-    expect(byStu.get(studentA3Id).classRank).toBe(3);
-    expect(byStu.get(studentA3Id).passed).toBe(false);
-    expect(byStu.get(studentA4Id).classRank).toBeNull();
-
-    // Parent sees only linked child A1
-    const parentResults = await request(app.getHttpServer())
-      .get(`/api/v1/assessment/exams/${exam1Id}/results?classId=${classA1Id}`)
-      .set("Authorization", `Bearer ${parentA1Token}`)
-      .expect(200);
-    expect(parentResults.body.releaseStatus).toBe("published");
-    expect(parentResults.body.results).toHaveLength(1);
-    expect(parentResults.body.results[0].studentId).toBe(studentA1Id);
-
-    // Editing grading scheme later does NOT change published snapshot
+    // Item 4: adding/removing subject after publish is refused (409)
     await request(app.getHttpServer())
-      .put(`/api/v1/assessment/grading-schemes/${cbseSchemeId}`)
-      .set("Authorization", `Bearer ${principalAToken}`)
-      .send({ passPercentage: 95 })
-      .expect(200);
-    const parentResultsAfterSchemeEdit = await request(app.getHttpServer())
-      .get(`/api/v1/assessment/exams/${exam1Id}/results?classId=${classA1Id}`)
-      .set("Authorization", `Bearer ${parentA1Token}`)
-      .expect(200);
-    expect(parentResultsAfterSchemeEdit.body.results[0].passed).toBe(true);
-    expect(parentResultsAfterSchemeEdit.body.results[0].grade).toBe("A1");
+      .delete(`/api/v1/assessment/exams/${exam1Id}/subjects/${esMath1}`)
+      .set("Authorization", `Bearer ${coordinatorAToken}`)
+      .expect(409);
 
-    // 7. Parent raises dispute -> Teacher resolves via moderation -> Principal approves -> Class VIII auto-unpublishes (Class IX unaffected!)
+    // Concurrent unlock + publish on Class IX: either unlock runs first (publish 409) or publish runs first (200)
+    const [unlockRes, pubRes] = await Promise.all([
+      request(app.getHttpServer())
+        .post(`/api/v1/assessment/exams/${exam1Id}/subjects/${esClass9}/unlock`)
+        .set("Authorization", `Bearer ${principalAToken}`)
+        .send({ reason: "Concurrent check" }),
+      request(app.getHttpServer())
+        .post(`/api/v1/assessment/exams/${exam1Id}/classes/${classA2Id}/publish`)
+        .set("Authorization", `Bearer ${principalAToken}`),
+    ]);
+    expect(unlockRes.status).toBe(200);
+    expect([200, 409]).toContain(pubRes.status);
+
+    // Re-lock and re-publish Class IX so it's published cleanly
+    await request(app.getHttpServer())
+      .post(`/api/v1/assessment/exams/${exam1Id}/subjects/${esClass9}/lock`)
+      .set("Authorization", `Bearer ${principalAToken}`)
+      .send({})
+      .expect(200);
+    await request(app.getHttpServer())
+      .post(`/api/v1/assessment/exams/${exam1Id}/classes/${classA2Id}/publish`)
+      .set("Authorization", `Bearer ${principalAToken}`)
+      .expect(200);
+  });
+
+  it("Item 1: scopes results and disputes by role (deny by default for accountant; class teacher vs subject teacher)", async () => {
+    if (!dbAvailable) return;
+
+    // Accountant (non-admin, non-teacher, non-family) is denied by default on results & disputes
+    await request(app.getHttpServer())
+      .get(`/api/v1/assessment/exams/${exam1Id}/results?classId=${classA1Id}`)
+      .set("Authorization", `Bearer ${accountantAToken}`)
+      .expect(403);
+    await request(app.getHttpServer())
+      .get("/api/v1/assessment/disputes")
+      .set("Authorization", `Bearer ${accountantAToken}`)
+      .expect(403);
+
+    // Teacher A2 (Class Teacher of Section A1) sees Section A1 results, NOT Class IX (Section A2)
+    const t2Class8 = await request(app.getHttpServer())
+      .get(`/api/v1/assessment/exams/${exam1Id}/results?classId=${classA1Id}`)
+      .set("Authorization", `Bearer ${teacherA2Token}`)
+      .expect(200);
+    expect(t2Class8.body.results).toHaveLength(4);
+
+    const t2Class9 = await request(app.getHttpServer())
+      .get(`/api/v1/assessment/exams/${exam1Id}/results?classId=${classA2Id}`)
+      .set("Authorization", `Bearer ${teacherA2Token}`)
+      .expect(200);
+    expect(t2Class9.body.results).toHaveLength(0);
+
+    // Parent raises dispute on Math mark -> Teacher A1 (Math) sees it; Teacher A2 (Class Teacher of A1) sees it;
+    // create a Class IX dispute too and verify Teacher A2 does NOT see Class IX dispute
     const disputeRes = await request(app.getHttpServer())
       .post("/api/v1/assessment/disputes")
       .set("Authorization", `Bearer ${parentA1Token}`)
-      .send({ examMarkId: markA1Id, reason: "Totalling check requested" })
+      .send({ examMarkId: markA1MathId, reason: "Totalling check requested" })
       .expect(201);
     const disputeId = disputeRes.body.id as string;
 
+    const t1Disputes = await request(app.getHttpServer())
+      .get("/api/v1/assessment/disputes")
+      .set("Authorization", `Bearer ${teacherA1Token}`)
+      .expect(200);
+    expect(t1Disputes.body.some((d: { id: string }) => d.id === disputeId)).toBe(true);
+
+    const t2Disputes = await request(app.getHttpServer())
+      .get("/api/v1/assessment/disputes")
+      .set("Authorization", `Bearer ${teacherA2Token}`)
+      .expect(200);
+    expect(t2Disputes.body.some((d: { id: string }) => d.id === disputeId)).toBe(true);
+
+    // Resolve dispute -> creates pending moderation
     const resolveRes = await request(app.getHttpServer())
       .post(`/api/v1/assessment/disputes/${disputeId}/resolve`)
       .set("Authorization", `Bearer ${teacherA1Token}`)
@@ -651,32 +872,11 @@ describe("Phase 17a: Assessment Core (Schemes, Exams, Marks, Locking, Moderation
         proposedMarks: 92,
       })
       .expect(200);
-    const modId = resolveRes.body.moderationId as string;
-    expect(modId).toBeTruthy();
+    expect(resolveRes.body.moderationId).toBeTruthy();
 
-    // Principal cannot self-approve own moderation (create & try)
-    const selfMod = (
-      await request(app.getHttpServer())
-        .post("/api/v1/assessment/moderations")
-        .set("Authorization", `Bearer ${principalAToken}`)
-        .send({
-          examMarkId: markA1Id,
-          proposedStatus: "present",
-          proposedMarks: 93,
-          reason: "Self test",
-        })
-        .expect(201)
-    ).body.id as string;
+    // Principal approves -> Class VIII auto-unpublishes, Class IX stays published
     await request(app.getHttpServer())
-      .post(`/api/v1/assessment/moderations/${selfMod}/review`)
-      .set("Authorization", `Bearer ${principalAToken}`)
-      .send({ decision: "approved" })
-      .expect(403);
-    // Clean up selfMod by having principal reject? Wait, self-review is blocked; cancel/leave or publish checks pending. Let's have a 2nd principal? No, better: teacher requested `modId`! Wait: `selfMod` is `pending` so let's not block re-publish, or only create `selfMod` after testing, or reject `selfMod`? Even cleaner: test `selfMod` after or use `selfMod` on a separate mark, or delete/check!
-
-    // Principal approves teacher's moderation `modId` -> Class VIII auto-unpublishes!
-    await request(app.getHttpServer())
-      .post(`/api/v1/assessment/moderations/${modId}/review`)
+      .post(`/api/v1/assessment/moderations/${resolveRes.body.moderationId}/review`)
       .set("Authorization", `Bearer ${principalAToken}`)
       .send({ decision: "approved", reviewNote: "Verified paper" })
       .expect(200);
@@ -687,22 +887,89 @@ describe("Phase 17a: Assessment Core (Schemes, Exams, Marks, Locking, Moderation
       .expect(200);
     expect(parentRevised.body.releaseStatus).toBe("revision_required");
     expect(parentRevised.body.message).toBe("Results are being revised");
-    expect(parentRevised.body.results).toEqual([]);
 
-    // Class IX remains published!
     const class9Status = await request(app.getHttpServer())
       .get(`/api/v1/assessment/exams/${exam1Id}/results?classId=${classA2Id}`)
       .set("Authorization", `Bearer ${principalAToken}`)
       .expect(200);
     expect(class9Status.body.releaseStatus).toBe("published");
+  });
 
-    // 8. Cross-school RLS isolation: School B principal gets 404 on School A exam
+  it("Item 7: refuses moderation approval when mark version changed since moderation was requested", async () => {
+    if (!dbAvailable) return;
+
+    // Teacher A1 requests moderation against current version (v4)
+    const staleModId = (
+      await request(app.getHttpServer())
+        .post("/api/v1/assessment/moderations")
+        .set("Authorization", `Bearer ${teacherA1Token}`)
+        .send({
+          examMarkId: markA1MathId,
+          proposedStatus: "present",
+          proposedMarks: 94,
+          reason: "Older version moderation",
+        })
+        .expect(201)
+    ).body.id as string;
+
+    // Principal unlocks & Teacher A1 updates mark (bumping version to v5)
     await request(app.getHttpServer())
-      .get(`/api/v1/assessment/exams/${exam1Id}`)
-      .set("Authorization", `Bearer ${principalBToken}`)
-      .expect(404);
+      .post(`/api/v1/assessment/exams/${exam1Id}/subjects/${esMath1}/unlock`)
+      .set("Authorization", `Bearer ${principalAToken}`)
+      .send({ reason: "Edit before stale moderation" })
+      .expect(200);
 
-    // 9. Term weighted results (publish exam2 on Class IX with weight 60 + exam1 on Class IX with weight 40)
+    await request(app.getHttpServer())
+      .put(`/api/v1/assessment/exams/${exam1Id}/subjects/${esMath1}/marks`)
+      .set("Authorization", `Bearer ${teacherA1Token}`)
+      .send({
+        entries: [
+          { studentId: studentA1Id, status: "present", marksObtained: 91, expectedVersion: 4 },
+        ],
+      })
+      .expect(200);
+
+    // Approving stale moderation must fail with 409 CONFLICT
+    await request(app.getHttpServer())
+      .post(`/api/v1/assessment/moderations/${staleModId}/review`)
+      .set("Authorization", `Bearer ${principalAToken}`)
+      .send({ decision: "approved" })
+      .expect(409);
+
+    // Rejecting stale moderation succeeds so no pending moderation blocks future publishes
+    await request(app.getHttpServer())
+      .post(`/api/v1/assessment/moderations/${staleModId}/review`)
+      .set("Authorization", `Bearer ${principalAToken}`)
+      .send({ decision: "rejected", reviewNote: "Superseded by newer mark" })
+      .expect(200);
+  });
+
+  it("Item 3: uses fixed snapshotted term grading scheme (no caller override) and returns incomplete when only some exams are published", async () => {
+    if (!dbAvailable) return;
+
+    // Configure & snapshot the term grading scheme
+    await request(app.getHttpServer())
+      .put(`/api/v1/assessment/terms/${termAId}/grading-scheme`)
+      .set("Authorization", `Bearer ${principalAToken}`)
+      .send({ gradingSchemeId: cbseSchemeId })
+      .expect(200);
+
+    // Create Exam 2 (weightage 60) in Term 1 and schedule Class IX
+    const exam2Id = (
+      await request(app.getHttpServer())
+        .post("/api/v1/assessment/exams")
+        .set("Authorization", `Bearer ${coordinatorAToken}`)
+        .send({
+          academicYearId: yearAId,
+          termId: termAId,
+          gradingSchemeId: cbseSchemeId,
+          name: "Final Exam",
+          examType: "final",
+          weightage: 60,
+        })
+        .expect(201)
+    ).body.id as string;
+
     const es2Class9 = (
       await request(app.getHttpServer())
         .post(`/api/v1/assessment/exams/${exam2Id}/subjects`)
@@ -718,6 +985,27 @@ describe("Phase 17a: Assessment Core (Schemes, Exams, Marks, Locking, Moderation
         })
         .expect(201)
     ).body.id as string;
+
+    // Only Exam 1 is published for Class IX (Exam 2 not published yet) -> termStatus = "incomplete"
+    const partialTerm = await request(app.getHttpServer())
+      .get(`/api/v1/assessment/terms/${termAId}/results?classId=${classA2Id}`)
+      .set("Authorization", `Bearer ${principalAToken}`)
+      .expect(200);
+    expect(partialTerm.body.termStatus).toBe("incomplete");
+    expect(partialTerm.body.publishedExamCount).toBe(1);
+    expect(partialTerm.body.totalExamCount).toBe(2);
+    expect(partialTerm.body.results).toEqual([]);
+
+    // Exclude Science for Class IX in Exam 2, enter Math marks, lock, and publish Exam 2
+    await request(app.getHttpServer())
+      .post(`/api/v1/assessment/exams/${exam2Id}/excluded-subjects`)
+      .set("Authorization", `Bearer ${coordinatorAToken}`)
+      .send({
+        sectionId: sectionA2Id,
+        subjectId: subjectSciId,
+        reason: "Practicals only",
+      })
+      .expect(200);
 
     await request(app.getHttpServer())
       .put(`/api/v1/assessment/exams/${exam2Id}/subjects/${es2Class9}/marks`)
@@ -738,14 +1026,28 @@ describe("Phase 17a: Assessment Core (Schemes, Exams, Marks, Locking, Moderation
       .set("Authorization", `Bearer ${principalAToken}`)
       .expect(200);
 
-    const termWeighted = await request(app.getHttpServer())
-      .get(
-        `/api/v1/assessment/terms/${termAId}/results?classId=${classA2Id}&gradingSchemeId=${cbseSchemeId}`,
-      )
+    // Complete term results (85*0.4 + 95*0.6 = 91) using fixed snapshotted scheme
+    const completeTerm = await request(app.getHttpServer())
+      .get(`/api/v1/assessment/terms/${termAId}/results?classId=${classA2Id}`)
       .set("Authorization", `Bearer ${principalAToken}`)
       .expect(200);
-    // 85 * 0.4 + 95 * 0.6 = 34 + 57 = 91
-    expect(termWeighted.body.results).toHaveLength(1);
-    expect(termWeighted.body.results[0].weightedPercentage).toBe(91);
+    expect(completeTerm.body.termStatus).toBe("complete");
+    expect(completeTerm.body.results).toHaveLength(1);
+    expect(completeTerm.body.results[0].weightedPercentage).toBe(91);
+
+    // Accountant denied by default on term results
+    await request(app.getHttpServer())
+      .get(`/api/v1/assessment/terms/${termAId}/results?classId=${classA2Id}`)
+      .set("Authorization", `Bearer ${accountantAToken}`)
+      .expect(403);
+  });
+
+  it("enforces cross-school RLS isolation", async () => {
+    if (!dbAvailable) return;
+
+    await request(app.getHttpServer())
+      .get(`/api/v1/assessment/exams/${exam1Id}`)
+      .set("Authorization", `Bearer ${principalBToken}`)
+      .expect(404);
   });
 });

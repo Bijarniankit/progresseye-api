@@ -113,6 +113,17 @@ export class ExamResultsQueryDto extends createZodDto(ExamResultsQuerySchema) {}
 
 export const TermWeightedResultsQuerySchema = z.object({
   classId: z.string().uuid(),
-  gradingSchemeId: z.string().uuid(),
 });
 export class TermWeightedResultsQueryDto extends createZodDto(TermWeightedResultsQuerySchema) {}
+
+export const ExcludeExamSubjectSchema = z.object({
+  sectionId: z.string().uuid(),
+  subjectId: z.string().uuid(),
+  reason: z.string().trim().min(3).max(500),
+});
+export class ExcludeExamSubjectDto extends createZodDto(ExcludeExamSubjectSchema) {}
+
+export const SetTermGradingSchemeSchema = z.object({
+  gradingSchemeId: z.string().uuid(),
+});
+export class SetTermGradingSchemeDto extends createZodDto(SetTermGradingSchemeSchema) {}

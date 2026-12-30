@@ -86,6 +86,7 @@ model School {
   exams                  Exam[]
   examClassReleases      ExamClassRelease[]
   examSubjects           ExamSubject[]
+  examExcludedSubjects   ExamSubjectExclusion[]
   examMarks              ExamMark[]
   markModerations        MarkModeration[]
   markDisputes           MarkDispute[]
@@ -549,20 +550,23 @@ model SchoolFeature {
 // 18. Academic Terms (Phase 15a, Tenant Scoped)
 // ---------------------------------------------------------
 model Term {
-  id             String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  schoolId       String    @map("school_id") @db.Uuid
-  academicYearId String    @map("academic_year_id") @db.Uuid
-  name           String
-  startDate      DateTime  @map("start_date") @db.Date
-  endDate        DateTime  @map("end_date") @db.Date
-  sortOrder      Int       @default(0) @map("sort_order")
-  createdAt      DateTime  @default(now()) @map("created_at")
-  updatedAt      DateTime  @updatedAt @map("updated_at")
-  deletedAt      DateTime? @map("deleted_at")
+  id                 String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  schoolId           String    @map("school_id") @db.Uuid
+  academicYearId     String    @map("academic_year_id") @db.Uuid
+  gradingSchemeId    String?   @map("grading_scheme_id") @db.Uuid
+  schemeSnapshotJson Json?     @map("scheme_snapshot_json")
+  name               String
+  startDate          DateTime  @map("start_date") @db.Date
+  endDate            DateTime  @map("end_date") @db.Date
+  sortOrder          Int       @default(0) @map("sort_order")
+  createdAt          DateTime  @default(now()) @map("created_at")
+  updatedAt          DateTime  @updatedAt @map("updated_at")
+  deletedAt          DateTime? @map("deleted_at")
 
-  school       School       @relation(fields: [schoolId], references: [id], onDelete: Cascade)
-  academicYear AcademicYear @relation(fields: [schoolId, academicYearId], references: [schoolId, id], onDelete: Restrict)
-  exams        Exam[]
+  school        School         @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  academicYear  AcademicYear   @relation(fields: [schoolId, academicYearId], references: [schoolId, id], onDelete: Restrict)
+  gradingScheme GradingScheme? @relation(fields: [schoolId, gradingSchemeId], references: [schoolId, id], onDelete: Restrict)
+  exams         Exam[]
 
   @@unique([schoolId, id])
   @@index([schoolId])
@@ -615,9 +619,10 @@ model Section {
   sectionSubjects SectionSubject[]
   enrollments     Enrollment[]
   timetableSlots     TimetableSlot[]
-  attendanceRecords  AttendanceRecord[]
-  examSubjects       ExamSubject[]
-  examStudentResults ExamStudentResult[]
+  attendanceRecords    AttendanceRecord[]
+  examSubjects         ExamSubject[]
+  examExcludedSubjects ExamSubjectExclusion[]
+  examStudentResults   ExamStudentResult[]
 
   @@unique([schoolId, id])
   @@index([schoolId])
@@ -640,8 +645,9 @@ model Subject {
 
   school          School           @relation(fields: [schoolId], references: [id], onDelete: Cascade)
   sectionSubjects SectionSubject[]
-  timetableSlots  TimetableSlot[]
-  examSubjects    ExamSubject[]
+  timetableSlots       TimetableSlot[]
+  examSubjects         ExamSubject[]
+  examExcludedSubjects ExamSubjectExclusion[]
 
   @@unique([schoolId, id])
   @@index([schoolId])
@@ -1196,6 +1202,7 @@ model GradingScheme {
   school School        @relation(fields: [schoolId], references: [id], onDelete: Cascade)
   bands  GradingBand[]
   exams  Exam[]
+  terms  Term[]
 
   @@unique([schoolId, id])
   @@index([schoolId])
@@ -1242,9 +1249,10 @@ model Exam {
   academicYear  AcademicYear        @relation(fields: [schoolId, academicYearId], references: [schoolId, id], onDelete: Restrict)
   term          Term                @relation(fields: [schoolId, termId], references: [schoolId, id], onDelete: Restrict)
   gradingScheme GradingScheme       @relation(fields: [schoolId, gradingSchemeId], references: [schoolId, id], onDelete: Restrict)
-  classReleases ExamClassRelease[]
-  subjects      ExamSubject[]
-  studentResults ExamStudentResult[]
+  classReleases    ExamClassRelease[]
+  subjects         ExamSubject[]
+  excludedSubjects ExamSubjectExclusion[]
+  studentResults   ExamStudentResult[]
 
   @@unique([schoolId, id])
   @@index([schoolId, academicYearId, termId])
@@ -1303,6 +1311,26 @@ model ExamSubject {
   @@map("exam_subjects")
 }
 
+model ExamSubjectExclusion {
+  id               String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  schoolId         String   @map("school_id") @db.Uuid
+  examId           String   @map("exam_id") @db.Uuid
+  sectionId        String   @map("section_id") @db.Uuid
+  subjectId        String   @map("subject_id") @db.Uuid
+  reason           String
+  excludedByUserId String   @map("excluded_by_user_id") @db.Uuid
+  createdAt        DateTime @default(now()) @map("created_at")
+
+  school  School  @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  exam    Exam    @relation(fields: [schoolId, examId], references: [schoolId, id], onDelete: Cascade)
+  section Section @relation(fields: [schoolId, sectionId], references: [schoolId, id], onDelete: Restrict)
+  subject Subject @relation(fields: [schoolId, subjectId], references: [schoolId, id], onDelete: Restrict)
+
+  @@unique([schoolId, examId, sectionId, subjectId])
+  @@index([schoolId, examId, sectionId])
+  @@map("exam_excluded_subjects")
+}
+
 // ---------------------------------------------------------
 // 44. Exam Marks, Moderations & Disputes (Phase 17a)
 // ---------------------------------------------------------
@@ -1337,6 +1365,7 @@ model MarkModeration {
   id                String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   schoolId          String    @map("school_id") @db.Uuid
   examMarkId        String    @map("exam_mark_id") @db.Uuid
+  baseVersion       Int       @default(1) @map("base_version")
   proposedMarks     Decimal?  @map("proposed_marks") @db.Decimal(6, 2)
   proposedStatus    String    @map("proposed_status")
   reason            String

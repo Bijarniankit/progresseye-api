@@ -5461,6 +5461,45 @@
         ]
       }
     },
+    "/api/v1/assessment/exams/{examId}/excluded-subjects": {
+      "post": {
+        "operationId": "AssessmentController_excludeExamSubject",
+        "parameters": [
+          {
+            "name": "examId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ExcludeExamSubjectDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Record explicit exclusion of a curriculum subject from an exam section",
+        "tags": [
+          "Assessment"
+        ]
+      }
+    },
     "/api/v1/assessment/exams/{examId}/release-schedule": {
       "post": {
         "operationId": "AssessmentController_releaseSchedule",
@@ -5963,6 +6002,45 @@
         ]
       }
     },
+    "/api/v1/assessment/terms/{termId}/grading-scheme": {
+      "put": {
+        "operationId": "AssessmentController_setTermGradingScheme",
+        "parameters": [
+          {
+            "name": "termId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetTermGradingSchemeDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Set and snapshot the fixed grading scheme for term weighted results",
+        "tags": [
+          "Assessment"
+        ]
+      }
+    },
     "/api/v1/assessment/terms/{termId}/results": {
       "get": {
         "operationId": "AssessmentController_getTermResults",
@@ -5977,16 +6055,6 @@
           },
           {
             "name": "classId",
-            "required": true,
-            "in": "query",
-            "schema": {
-              "format": "uuid",
-              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
-              "type": "string"
-            }
-          },
-          {
-            "name": "gradingSchemeId",
             "required": true,
             "in": "query",
             "schema": {
@@ -12160,6 +12228,31 @@
           "maxMarks"
         ]
       },
+      "ExcludeExamSubjectDto": {
+        "type": "object",
+        "properties": {
+          "sectionId": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "subjectId": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 3,
+            "maxLength": 500
+          }
+        },
+        "required": [
+          "sectionId",
+          "subjectId",
+          "reason"
+        ]
+      },
       "SaveSubjectMarksDto": {
         "type": "object",
         "properties": {
@@ -12399,6 +12492,19 @@
         },
         "required": [
           "reason"
+        ]
+      },
+      "SetTermGradingSchemeDto": {
+        "type": "object",
+        "properties": {
+          "gradingSchemeId": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          }
+        },
+        "required": [
+          "gradingSchemeId"
         ]
       },
       "CreateImportUploadUrlDto": {

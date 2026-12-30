@@ -63,6 +63,13 @@ CREATE POLICY "grading_bands_tenant_isolation" ON "grading_bands"
   WITH CHECK ("school_id" = NULLIF(current_setting('app.current_school_id', true), '')::uuid);
 GRANT SELECT, INSERT, UPDATE, DELETE ON "grading_bands" TO progresseye_app;
 
+-- Link terms to a fixed, snapshotted grading scheme
+ALTER TABLE "terms"
+  ADD COLUMN "grading_scheme_id" UUID,
+  ADD COLUMN "scheme_snapshot_json" JSONB,
+  ADD CONSTRAINT "terms_school_id_grading_scheme_fkey"
+    FOREIGN KEY ("school_id", "grading_scheme_id") REFERENCES "grading_schemes"("school_id", "id") ON DELETE RESTRICT ON UPDATE CASCADE;
+
 -- 2. Exams & Per-Class Releases
 CREATE TABLE "exams" (
   "id"                           UUID NOT NULL DEFAULT gen_random_uuid(),
@@ -173,6 +180,34 @@ CREATE POLICY "exam_subjects_tenant_isolation" ON "exam_subjects"
   WITH CHECK ("school_id" = NULLIF(current_setting('app.current_school_id', true), '')::uuid);
 GRANT SELECT, INSERT, UPDATE, DELETE ON "exam_subjects" TO progresseye_app;
 
+CREATE TABLE "exam_excluded_subjects" (
+  "id"                  UUID NOT NULL DEFAULT gen_random_uuid(),
+  "school_id"           UUID NOT NULL,
+  "exam_id"             UUID NOT NULL,
+  "section_id"          UUID NOT NULL,
+  "subject_id"          UUID NOT NULL,
+  "reason"              TEXT NOT NULL,
+  "excluded_by_user_id" UUID NOT NULL,
+  "created_at"          TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+  CONSTRAINT "exam_excluded_subjects_pkey" PRIMARY KEY ("id"),
+  CONSTRAINT "exam_excluded_subjects_school_exam_sec_sub_key" UNIQUE ("school_id", "exam_id", "section_id", "subject_id"),
+  CONSTRAINT "exam_excluded_subjects_school_id_fkey" FOREIGN KEY ("school_id") REFERENCES "schools"("id") ON DELETE CASCADE ON UPDATE CASCADE,
+  CONSTRAINT "exam_excluded_subjects_school_exam_fkey" FOREIGN KEY ("school_id", "exam_id") REFERENCES "exams"("school_id", "id") ON DELETE CASCADE ON UPDATE CASCADE,
+  CONSTRAINT "exam_excluded_subjects_school_section_fkey" FOREIGN KEY ("school_id", "section_id") REFERENCES "sections"("school_id", "id") ON DELETE RESTRICT ON UPDATE CASCADE,
+  CONSTRAINT "exam_excluded_subjects_school_subject_fkey" FOREIGN KEY ("school_id", "subject_id") REFERENCES "subjects"("school_id", "id") ON DELETE RESTRICT ON UPDATE CASCADE
+);
+
+CREATE INDEX "exam_excluded_subjects_school_exam_section_idx" ON "exam_excluded_subjects"("school_id", "exam_id", "section_id");
+
+ALTER TABLE "exam_excluded_subjects" OWNER TO progresseye_owner;
+ALTER TABLE "exam_excluded_subjects" ENABLE ROW LEVEL SECURITY;
+ALTER TABLE "exam_excluded_subjects" FORCE ROW LEVEL SECURITY;
+CREATE POLICY "exam_excluded_subjects_tenant_isolation" ON "exam_excluded_subjects"
+  USING ("school_id" = NULLIF(current_setting('app.current_school_id', true), '')::uuid)
+  WITH CHECK ("school_id" = NULLIF(current_setting('app.current_school_id', true), '')::uuid);
+GRANT SELECT, INSERT, UPDATE, DELETE ON "exam_excluded_subjects" TO progresseye_app;
+
 -- 4. Exam Marks, Moderations & Disputes
 CREATE TABLE "exam_marks" (
   "id"                 UUID NOT NULL DEFAULT gen_random_uuid(),
@@ -213,6 +248,7 @@ CREATE TABLE "mark_moderations" (
   "id"                   UUID NOT NULL DEFAULT gen_random_uuid(),
   "school_id"            UUID NOT NULL,
   "exam_mark_id"         UUID NOT NULL,
+  "base_version"         INTEGER NOT NULL DEFAULT 1,
   "proposed_marks"       DECIMAL(6, 2),
   "proposed_status"      TEXT NOT NULL,
   "reason"               TEXT NOT NULL,
