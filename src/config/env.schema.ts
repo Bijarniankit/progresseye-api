@@ -83,6 +83,8 @@ export const baseEnvSchema = z.object({
   S3_ACCESS_KEY_ID: z.string().default("minioadmin"),
   S3_SECRET_ACCESS_KEY: z.string().default("minioadmin"),
   S3_FORCE_PATH_STYLE: z.enum(["true", "false"]).default("true"),
+  // PDF Generation (Gotenberg locally: http://localhost:3005)
+  GOTENBERG_URL: z.string().url().default("http://localhost:3005"),
   SMTP_USER: z.string().optional(),
   SMTP_PASS: z.string().optional(),
   MAIL_FROM: z.string().default("TODO-REAL-DATA-MAIL_FROM"),

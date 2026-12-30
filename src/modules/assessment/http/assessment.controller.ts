@@ -10,10 +10,11 @@ import {
   Put,
   Query,
   Req,
+  Res,
   UseGuards,
 } from "@nestjs/common";
 import { ApiBearerAuth, ApiOperation, ApiResponse, ApiTags } from "@nestjs/swagger";
-import type { FastifyRequest } from "fastify";
+import type { FastifyReply, FastifyRequest } from "fastify";
 import { AuditHandledInTransaction } from "../../../common/decorators/audit.decorator";
 import { RequirePermission } from "../../../common/decorators/require-permission.decorator";
 import { PoliciesGuard } from "../../../common/guards/policies.guard";
@@ -22,16 +23,22 @@ import { RoleService } from "../../identity/application/role.service";
 import { JwtAuthGuard } from "../../identity/http/guards/jwt-auth.guard";
 import { AssessmentService } from "../application/assessment.service";
 import {
+  ConfirmLogoUploadDto,
+  ConfirmLogoUploadSchema,
   CreateExamDto,
   CreateExamSchema,
   CreateGradingSchemeDto,
   CreateGradingSchemeSchema,
+  CreateLogoUploadIntentDto,
+  CreateLogoUploadIntentSchema,
   CreateModerationDto,
   CreateModerationSchema,
   ExamResultsQueryDto,
   ExamResultsQuerySchema,
   ExcludeExamSubjectDto,
   ExcludeExamSubjectSchema,
+  HallTicketsQueryDto,
+  HallTicketsQuerySchema,
   ListExamsQueryDto,
   ListExamsQuerySchema,
   LockSubjectMarksDto,
@@ -525,6 +532,144 @@ export class AssessmentController {
       req.user.schoolId,
       termId,
       query.classId,
+      req.user.userId,
+      perms,
+    );
+  }
+
+  // ------------------------------------------------------------------
+  // School Logo, Hall Tickets & Report Card PDFs (Phase 17b)
+  // ------------------------------------------------------------------
+
+  @Post("school-logo/upload-intent")
+  @RequirePermission("assessment.exam.write")
+  @AuditHandledInTransaction("Presigned logo upload intent; confirmation audited on commit")
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: "Create presigned S3 upload intent for PNG/JPEG school logo (no SVG)" })
+  @ApiResponse({ status: 200 })
+  async createLogoIntent(
+    @Req() req: AuthenticatedRequest,
+    @Body(new ZodValidationPipe(CreateLogoUploadIntentSchema)) dto: CreateLogoUploadIntentDto,
+  ) {
+    return this.assessmentService.createSchoolLogoUploadIntent(req.user.schoolId, dto);
+  }
+
+  @Post("school-logo/confirm")
+  @RequirePermission("assessment.exam.write")
+  @AuditHandledInTransaction("AssessmentService writes school logo update to audit_logs")
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: "Confirm school logo upload after verifying PNG/JPEG magic bytes" })
+  @ApiResponse({ status: 200 })
+  async confirmLogoUpload(
+    @Req() req: AuthenticatedRequest,
+    @Body(new ZodValidationPipe(ConfirmLogoUploadSchema)) dto: ConfirmLogoUploadDto,
+  ) {
+    return this.assessmentService.confirmSchoolLogoUpload(req.user.schoolId, req.user.userId, dto);
+  }
+
+  @Delete("school-logo")
+  @RequirePermission("assessment.exam.write")
+  @AuditHandledInTransaction("AssessmentService writes school logo deletion to audit_logs")
+  @ApiOperation({ summary: "Remove school logo" })
+  @ApiResponse({ status: 200 })
+  async deleteLogo(@Req() req: AuthenticatedRequest) {
+    return this.assessmentService.deleteSchoolLogo(req.user.schoolId, req.user.userId);
+  }
+
+  @Get("exams/:examId/hall-tickets")
+  @RequirePermission("assessment.exam.read")
+  @ApiOperation({
+    summary: "Get hall tickets (requires released schedule; scoped to student section)",
+  })
+  @ApiResponse({ status: 200 })
+  async getHallTickets(
+    @Req() req: AuthenticatedRequest,
+    @Param("examId") examId: string,
+    @Query(new ZodValidationPipe(HallTicketsQuerySchema)) query: HallTicketsQueryDto,
+  ) {
+    const perms = await this.getPermissions(req);
+    return this.assessmentService.getHallTickets(
+      req.user.schoolId,
+      examId,
+      req.user.userId,
+      perms,
+      query,
+    );
+  }
+
+  @Get("exams/:examId/hall-tickets/pdf")
+  @RequirePermission("assessment.exam.read")
+  @ApiOperation({ summary: "Render A4 hall tickets PDF via Gotenberg" })
+  @ApiResponse({ status: 200 })
+  async getHallTicketsPdf(
+    @Req() req: AuthenticatedRequest,
+    @Param("examId") examId: string,
+    @Query(new ZodValidationPipe(HallTicketsQuerySchema)) query: HallTicketsQueryDto,
+    @Res() reply: FastifyReply,
+  ) {
+    const perms = await this.getPermissions(req);
+    const pdf = await this.assessmentService.getHallTicketsPdf(
+      req.user.schoolId,
+      examId,
+      req.user.userId,
+      perms,
+      query,
+    );
+    return reply
+      .header("Content-Type", "application/pdf")
+      .header("Content-Disposition", `inline; filename="hall-tickets-${examId}.pdf"`)
+      .send(pdf);
+  }
+
+  @Post("exams/:examId/classes/:classId/report-cards/generate")
+  @RequirePermission("assessment.exam.write")
+  @AuditHandledInTransaction("AssessmentService writes report card job creation to audit_logs")
+  @HttpCode(HttpStatus.ACCEPTED)
+  @ApiOperation({ summary: "Queue bulk A4 report card PDF generation for a published class" })
+  @ApiResponse({ status: 202 })
+  async generateReportCards(
+    @Req() req: AuthenticatedRequest,
+    @Param("examId") examId: string,
+    @Param("classId") classId: string,
+  ) {
+    return this.assessmentService.enqueueClassReportCards(
+      req.user.schoolId,
+      examId,
+      classId,
+      req.user.userId,
+    );
+  }
+
+  @Get("report-card-jobs/:jobId")
+  @RequirePermission("assessment.exam.read")
+  @ApiOperation({ summary: "Get status of a bulk report card PDF generation job" })
+  @ApiResponse({ status: 200 })
+  async getReportCardJob(@Req() req: AuthenticatedRequest, @Param("jobId") jobId: string) {
+    const perms = await this.getPermissions(req);
+    return this.assessmentService.getReportCardJob(
+      req.user.schoolId,
+      jobId,
+      req.user.userId,
+      perms,
+    );
+  }
+
+  @Get("exams/:examId/report-cards/:studentId/pdf")
+  @RequirePermission("assessment.exam.read")
+  @ApiOperation({
+    summary: "Get short-lived signed download URL for an active published report card PDF",
+  })
+  @ApiResponse({ status: 200 })
+  async getReportCardPdf(
+    @Req() req: AuthenticatedRequest,
+    @Param("examId") examId: string,
+    @Param("studentId") studentId: string,
+  ) {
+    const perms = await this.getPermissions(req);
+    return this.assessmentService.getReportCardPdfDownloadUrl(
+      req.user.schoolId,
+      examId,
+      studentId,
       req.user.userId,
       perms,
     );

@@ -37,6 +37,7 @@ model School {
   name               String
   isActive           Boolean   @default(true) @map("is_active")
   attendanceMode     String    @default("daily") @map("attendance_mode")
+  logoObjectKey      String?   @map("logo_object_key")
   createdAt          DateTime  @default(now()) @map("created_at")
   updatedAt          DateTime  @updatedAt @map("updated_at")
   deletedAt          DateTime? @map("deleted_at")
@@ -91,6 +92,8 @@ model School {
   markModerations        MarkModeration[]
   markDisputes           MarkDispute[]
   examStudentResults     ExamStudentResult[]
+  reportCardJobs         ReportCardJob[]
+  reportCardPdfs         ReportCardPdf[]
 
   @@map("schools")
 }
@@ -591,6 +594,8 @@ model SchoolClass {
   sections          Section[]
   examClassReleases ExamClassRelease[]
   examStudentResults ExamStudentResult[]
+  reportCardJobs     ReportCardJob[]
+  reportCardPdfs     ReportCardPdf[]
 
   @@unique([schoolId, id])
   @@index([schoolId])
@@ -743,6 +748,7 @@ model Student {
   photoUploadIntents PhotoUploadIntent[]
   examMarks          ExamMark[]
   examStudentResults ExamStudentResult[]
+  reportCardPdfs     ReportCardPdf[]
 
   @@unique([schoolId, id])
   @@index([schoolId])
@@ -1253,6 +1259,8 @@ model Exam {
   subjects         ExamSubject[]
   excludedSubjects ExamSubjectExclusion[]
   studentResults   ExamStudentResult[]
+  reportCardJobs   ReportCardJob[]
+  reportCardPdfs   ReportCardPdf[]
 
   @@unique([schoolId, id])
   @@index([schoolId, academicYearId, termId])
@@ -1439,6 +1447,52 @@ model ExamStudentResult {
   @@index([schoolId, examId, classId])
   @@index([schoolId, examId, sectionId])
   @@map("exam_student_results")
+}
+
+// ---------------------------------------------------------
+// 45. Report Card PDF Jobs & Artifacts (Phase 17b)
+// ---------------------------------------------------------
+model ReportCardJob {
+  id                String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  schoolId          String   @map("school_id") @db.Uuid
+  examId            String   @map("exam_id") @db.Uuid
+  classId           String   @map("class_id") @db.Uuid
+  status            String   @default("queued")
+  totalCount        Int      @default(0) @map("total_count")
+  generatedCount    Int      @default(0) @map("generated_count")
+  errorMessage      String?  @map("error_message")
+  requestedByUserId String   @map("requested_by_user_id") @db.Uuid
+  createdAt         DateTime @default(now()) @map("created_at")
+  updatedAt         DateTime @updatedAt @map("updated_at")
+
+  school      School      @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  exam        Exam        @relation(fields: [schoolId, examId], references: [schoolId, id], onDelete: Cascade)
+  schoolClass SchoolClass @relation(fields: [schoolId, classId], references: [schoolId, id], onDelete: Restrict)
+
+  @@unique([schoolId, id])
+  @@index([schoolId, examId, classId])
+  @@map("report_card_jobs")
+}
+
+model ReportCardPdf {
+  id            String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  schoolId      String    @map("school_id") @db.Uuid
+  examId        String    @map("exam_id") @db.Uuid
+  classId       String    @map("class_id") @db.Uuid
+  studentId     String    @map("student_id") @db.Uuid
+  objectKey     String    @map("object_key")
+  isActive      Boolean   @default(true) @map("is_active")
+  generatedAt   DateTime  @default(now()) @map("generated_at")
+  invalidatedAt DateTime? @map("invalidated_at")
+
+  school      School      @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  exam        Exam        @relation(fields: [schoolId, examId], references: [schoolId, id], onDelete: Cascade)
+  schoolClass SchoolClass @relation(fields: [schoolId, classId], references: [schoolId, id], onDelete: Restrict)
+  student     Student     @relation(fields: [schoolId, studentId], references: [schoolId, id], onDelete: Restrict)
+
+  @@unique([schoolId, examId, studentId])
+  @@index([schoolId, examId, classId, isActive])
+  @@map("report_card_pdfs")
 }
 
 

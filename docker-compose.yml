@@ -53,6 +53,13 @@ services:
     volumes:
       - minio_data:/data
 
+  gotenberg:
+    image: gotenberg/gotenberg:8
+    container_name: progresseye-gotenberg
+    restart: unless-stopped
+    ports:
+      - "3005:3000"
+
 volumes:
   postgres_data:
   redis_data:
