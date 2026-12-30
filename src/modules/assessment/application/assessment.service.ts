@@ -2395,6 +2395,35 @@ export class AssessmentService {
       if (!term) {
         throw new NotFoundException({ code: ErrorCode.NOT_FOUND, message: "Term not found." });
       }
+      let classTeacherSectionIdsForClass: string[] = [];
+      if (isTeacher) {
+        const scope = await this.getTeacherAccessibleScope(
+          tx,
+          schoolId,
+          actor.userId,
+          term.academicYearId,
+        );
+        const classTeacherInClass =
+          scope.classTeacherSectionIds.size === 0
+            ? []
+            : await tx.section.findMany({
+                where: {
+                  schoolId,
+                  classId,
+                  id: { in: [...scope.classTeacherSectionIds] },
+                  deletedAt: null,
+                },
+                select: { id: true },
+              });
+        if (classTeacherInClass.length === 0) {
+          throw new ForbiddenException({
+            code: ErrorCode.FORBIDDEN_INSUFFICIENT_PERMISSIONS,
+            message:
+              "Only the class teacher, exam coordinator, or principal may view term totals and ranks.",
+          });
+        }
+        classTeacherSectionIdsForClass = classTeacherInClass.map((s) => s.id);
+      }
       if (!term.schemeSnapshotJson) {
         throw new ConflictException({
           code: ErrorCode.CONFLICT,
@@ -2470,36 +2499,11 @@ export class AssessmentService {
 
       let computed = computeTermWeightedResults(byStudent, schemeSnapshot);
       if (isTeacher) {
-        const scope = await this.getTeacherAccessibleScope(
-          tx,
-          schoolId,
-          actor.userId,
-          term.academicYearId,
-        );
-        const classTeacherInClass =
-          scope.classTeacherSectionIds.size === 0
-            ? []
-            : await tx.section.findMany({
-                where: {
-                  schoolId,
-                  classId,
-                  id: { in: [...scope.classTeacherSectionIds] },
-                  deletedAt: null,
-                },
-                select: { id: true },
-              });
-        if (classTeacherInClass.length === 0) {
-          throw new ForbiddenException({
-            code: ErrorCode.FORBIDDEN_INSUFFICIENT_PERMISSIONS,
-            message:
-              "Only the class teacher, exam coordinator, or principal may view term totals and ranks.",
-          });
-        }
         const enrolled = await tx.enrollment.findMany({
           where: {
             schoolId,
             academicYearId: term.academicYearId,
-            sectionId: { in: classTeacherInClass.map((s) => s.id) },
+            sectionId: { in: classTeacherSectionIdsForClass },
             status: "active",
             deletedAt: null,
           },
