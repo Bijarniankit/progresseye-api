@@ -957,14 +957,7 @@ describe("Phase 17a: Assessment Core (Schemes, Exams, Marks, Locking, Moderation
   it("Item 3: uses fixed snapshotted term grading scheme (no caller override) and returns incomplete when only some exams are published", async () => {
     if (!dbAvailable) return;
 
-    // Configure & snapshot the term grading scheme
-    await request(app.getHttpServer())
-      .put(`/api/v1/assessment/terms/${termAId}/grading-scheme`)
-      .set("Authorization", `Bearer ${principalAToken}`)
-      .send({ gradingSchemeId: cbseSchemeId })
-      .expect(200);
-
-    // Create Exam 2 (weightage 60) in Term 1 and schedule Class IX
+    // Create Exam 2 (weightage 60) in Term 1 and schedule Class IX before setting term scheme
     const exam2Id = (
       await request(app.getHttpServer())
         .post("/api/v1/assessment/exams")
@@ -995,6 +988,13 @@ describe("Phase 17a: Assessment Core (Schemes, Exams, Marks, Locking, Moderation
         })
         .expect(201)
     ).body.id as string;
+
+    // Configure & snapshot the term grading scheme (allowed while Exam 2 is unpublished)
+    await request(app.getHttpServer())
+      .put(`/api/v1/assessment/terms/${termAId}/grading-scheme`)
+      .set("Authorization", `Bearer ${principalAToken}`)
+      .send({ gradingSchemeId: cbseSchemeId })
+      .expect(200);
 
     // Only Exam 1 is published for Class IX (Exam 2 not published yet) -> termStatus = "incomplete"
     const partialTerm = await request(app.getHttpServer())
