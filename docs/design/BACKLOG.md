@@ -301,6 +301,16 @@ Deferred maintenance chores and dependency upgrades scheduled for execution at t
 - **Checklist Item**:
   - Add a tenant-scoped `school_holidays` calendar (public holidays, term breaks, weekend/working-day overrides) so attendance marking, substitution checks, and monthly attendance percentages distinguish scheduled instructional days from declared holidays and unmarked days.
 
+### 55. Key Hall Ticket PDF Rate Limit by User Rather Than IP
+- **Context**: `GET /api/v1/assessment/exams/:examId/hall-tickets/pdf` uses `@Throttle({ default: { limit: 10, ttl: 60000 } })`, which currently falls back to the default IP-based tracker (`ThrottlerGuard`). Behind shared school or family NAT/Wi-Fi IPs, one user's requests can exhaust another user's quota.
+- **Checklist Item**:
+  - Key the hall ticket PDF rate limit by authenticated `userId` (falling back to IP only when unauthenticated) using a user-scoped throttler guard or Redis rate-limit key.
+
+### 56. Bounded Enqueue Timeout for BullMQ Queue Producers When Redis Is Unreachable
+- **Context**: `ReportCardQueueService.enqueueGenerateReportCards` (and other BullMQ queue producers such as photo processing and bulk import) uses default ioredis/BullMQ retry behaviour, which can hang instead of failing promptly when Redis is unreachable.
+- **Checklist Item**:
+  - Configure a bounded enqueue timeout (and `enableOfflineQueue: false` / fast-fail `maxRetriesPerRequest` on producer queues) across `ReportCardQueueService`, `PhotoQueueService`, and `ImportQueueService` so an unreachable Redis immediately fails the request and marks the job `failed`.
+
 
 
 
