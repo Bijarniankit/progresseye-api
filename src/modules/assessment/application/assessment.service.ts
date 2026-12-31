@@ -1,13 +1,16 @@
+import crypto from "node:crypto";
 import {
   BadRequestException,
   ConflictException,
   ForbiddenException,
   Injectable,
   NotFoundException,
+  ServiceUnavailableException,
 } from "@nestjs/common";
 import { Prisma } from "@prisma/client";
 import { ErrorCode } from "../../../common/errors/error-codes.enum";
 import { PrismaService } from "../../../infra/prisma/prisma.service";
+import { S3StorageService } from "../../../infra/storage/s3-storage.service";
 import {
   CBSE_STYLE_TEMPLATE,
   computeTermWeightedResults,
@@ -18,11 +21,20 @@ import {
   validateLowerBoundBands,
   validateTermExamWeights,
 } from "../domain/grading.domain";
+import {
+  detectLogoMimeType,
+  type HallTicketRenderInput,
+  MAX_SCHOOL_LOGO_BYTES,
+  renderHallTicketsHtml,
+} from "../domain/pdf-templates";
 import type {
+  ConfirmLogoUploadDto,
   CreateExamDto,
   CreateGradingSchemeDto,
+  CreateLogoUploadIntentDto,
   CreateModerationDto,
   ExcludeExamSubjectDto,
+  HallTicketsQueryDto,
   LockSubjectMarksDto,
   RaiseDisputeDto,
   ResolveDisputeDto,
@@ -34,6 +46,8 @@ import type {
   UpdateGradingSchemeDto,
   UpsertExamSubjectDto,
 } from "../dto/assessment.dto";
+import { GotenbergService } from "../infra/gotenberg.service";
+import { ReportCardQueueService } from "../infra/report-card-worker.processor";
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -63,7 +77,12 @@ function isFamilyOnly(roles: string[]): boolean {
 
 @Injectable()
 export class AssessmentService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly storage: S3StorageService,
+    private readonly gotenberg: GotenbergService,
+    private readonly reportCardQueue: ReportCardQueueService,
+  ) {}
 
   private async resolveActor(
     tx: Prisma.TransactionClient,
@@ -274,6 +293,10 @@ export class AssessmentService {
         unpublishedAt: new Date(),
         unpublishedReason: reason,
       },
+    });
+    await tx.reportCardPdf.updateMany({
+      where: { schoolId, examId, classId, isActive: true },
+      data: { isActive: false, invalidatedAt: new Date() },
     });
     await tx.auditLog.create({
       data: {
@@ -2099,12 +2122,14 @@ export class AssessmentService {
           examId,
           classId,
           status: "published",
+          publishVersion: 1,
           publishedAt: new Date(),
           publishedByUserId: actorUserId,
           schemeSnapshotJson,
         },
         update: {
           status: "published",
+          publishVersion: { increment: 1 },
           publishedAt: new Date(),
           publishedByUserId: actorUserId,
           unpublishedAt: null,
@@ -2154,6 +2179,10 @@ export class AssessmentService {
           unpublishedAt: new Date(),
           unpublishedReason: dto.reason,
         },
+      });
+      await tx.reportCardPdf.updateMany({
+        where: { schoolId, examId, classId, isActive: true },
+        data: { isActive: false, invalidatedAt: new Date() },
       });
       await tx.auditLog.create({
         data: {
@@ -2525,5 +2554,600 @@ export class AssessmentService {
         results: computed,
       };
     });
+  }
+
+  // ------------------------------------------------------------------
+  // School Logo (PNG/JPEG only, private S3)
+  // ------------------------------------------------------------------
+
+  async createSchoolLogoUploadIntent(schoolId: string, dto: CreateLogoUploadIntentDto) {
+    await this.storage.ensureBucketExists();
+    const ext = dto.contentType === "image/png" ? "png" : "jpg";
+    const objectKey = `${schoolId}/branding/logo-${crypto.randomUUID()}.${ext}`;
+    const post = await this.storage.createPresignedPhotoPost({
+      objectKey,
+      contentType: dto.contentType,
+      maxSizeBytes: MAX_SCHOOL_LOGO_BYTES,
+    });
+    return {
+      objectKey,
+      uploadUrl: post.url,
+      fields: post.fields,
+      maxSizeBytes: post.maxSizeBytes,
+      expiresInSeconds: post.expiresInSeconds,
+    };
+  }
+
+  async confirmSchoolLogoUpload(schoolId: string, actorUserId: string, dto: ConfirmLogoUploadDto) {
+    if (!dto.objectKey.startsWith(`${schoolId}/branding/logo-`)) {
+      throw new ForbiddenException({
+        code: ErrorCode.FORBIDDEN_INSUFFICIENT_PERMISSIONS,
+        message: "Logo object key must belong to this school.",
+      });
+    }
+    const { buffer } = await this.storage.getObjectBuffer(dto.objectKey);
+    const mime = detectLogoMimeType(buffer);
+    if (!mime) {
+      await this.storage.deleteObject(dto.objectKey).catch(() => undefined);
+      throw new BadRequestException({
+        code: ErrorCode.VALIDATION_ERROR,
+        message: "School logo must be a valid PNG or JPEG image up to 2 MB.",
+      });
+    }
+    return this.prisma.withTenant(schoolId, async (tx) => {
+      const existing = await tx.school.findUniqueOrThrow({
+        where: { id: schoolId },
+        select: { logoObjectKey: true },
+      });
+      await tx.school.update({
+        where: { id: schoolId },
+        data: { logoObjectKey: dto.objectKey },
+      });
+      if (existing.logoObjectKey && existing.logoObjectKey !== dto.objectKey) {
+        await this.storage.deleteObject(existing.logoObjectKey).catch(() => undefined);
+      }
+      await tx.auditLog.create({
+        data: {
+          schoolId,
+          userId: actorUserId,
+          action: "ASSESSMENT.SCHOOL_LOGO_UPDATED",
+          resource: "SCHOOL",
+          resourceId: schoolId,
+          payload: { mime, bytes: buffer.byteLength },
+        },
+      });
+      return { logoObjectKey: dto.objectKey, mime };
+    });
+  }
+
+  async deleteSchoolLogo(schoolId: string, actorUserId: string) {
+    return this.prisma.withTenant(schoolId, async (tx) => {
+      const existing = await tx.school.findUniqueOrThrow({
+        where: { id: schoolId },
+        select: { logoObjectKey: true },
+      });
+      await tx.school.update({
+        where: { id: schoolId },
+        data: { logoObjectKey: null },
+      });
+      if (existing.logoObjectKey) {
+        await this.storage.deleteObject(existing.logoObjectKey).catch(() => undefined);
+      }
+      await tx.auditLog.create({
+        data: {
+          schoolId,
+          userId: actorUserId,
+          action: "ASSESSMENT.SCHOOL_LOGO_DELETED",
+          resource: "SCHOOL",
+          resourceId: schoolId,
+          payload: {},
+        },
+      });
+      return { deleted: true };
+    });
+  }
+
+  // ------------------------------------------------------------------
+  // Hall Tickets (Released schedule required; scoped to student's own section)
+  // ------------------------------------------------------------------
+
+  private async resolveHallTicketData(
+    schoolId: string,
+    examId: string,
+    actorUserId: string,
+    permissions: string[],
+    query: HallTicketsQueryDto,
+    requireScopeForPdf = false,
+  ): Promise<{ logoDataUri: string | null; tickets: HallTicketRenderInput[] }> {
+    assertUuid(examId, "Exam");
+
+    const { logoObjectKey, tickets } = await this.prisma.withTenant(schoolId, async (tx) => {
+      const actor = await this.resolveActor(tx, schoolId, actorUserId, permissions);
+      const isAdmin = isStaffAdmin(actor.roles);
+      const isTeacher = !isAdmin && actor.roles.includes("teacher");
+      const isFamily =
+        !isAdmin &&
+        !isTeacher &&
+        (actor.roles.includes("parent") || actor.roles.includes("student"));
+      if (!isAdmin && !isTeacher && !isFamily) {
+        throw new ForbiddenException({
+          code: ErrorCode.FORBIDDEN_INSUFFICIENT_PERMISSIONS,
+          message: "You do not have permission to view hall tickets.",
+        });
+      }
+
+      if (requireScopeForPdf) {
+        if (isFamily && !query.studentId) {
+          throw new BadRequestException({
+            code: ErrorCode.VALIDATION_ERROR,
+            message: "studentId is required when rendering a hall ticket PDF.",
+          });
+        }
+        if ((isAdmin || isTeacher) && !query.sectionId) {
+          throw new BadRequestException({
+            code: ErrorCode.VALIDATION_ERROR,
+            message: "sectionId is required for staff bulk hall ticket PDF rendering.",
+          });
+        }
+      }
+
+      const exam = await tx.exam.findFirst({
+        where: { id: examId, schoolId, deletedAt: null },
+        include: {
+          school: { select: { name: true, logoObjectKey: true } },
+          academicYear: { select: { name: true } },
+          subjects: {
+            where: { deletedAt: null },
+            include: {
+              subject: { select: { name: true, code: true } },
+              section: {
+                select: { id: true, name: true, schoolClass: { select: { name: true } } },
+              },
+            },
+            orderBy: [{ examDate: "asc" }, { startMinute: "asc" }],
+          },
+        },
+      });
+      if (!exam) {
+        throw new NotFoundException({ code: ErrorCode.NOT_FOUND, message: "Exam not found." });
+      }
+      if (!exam.scheduleReleasedAt) {
+        throw new ConflictException({
+          code: ErrorCode.CONFLICT,
+          message: "Hall tickets are available only after the exam schedule is released.",
+        });
+      }
+
+      const scheduledSectionIds = [...new Set(exam.subjects.map((s) => s.sectionId))];
+      if (scheduledSectionIds.length === 0) {
+        return { logoObjectKey: exam.school.logoObjectKey, tickets: [] };
+      }
+
+      let allowedSectionIds = scheduledSectionIds;
+      let allowedStudentIds: string[] | null = null;
+
+      if (isTeacher) {
+        const scope = await this.getTeacherAccessibleScope(
+          tx,
+          schoolId,
+          actor.userId,
+          exam.academicYearId,
+        );
+        allowedSectionIds = scheduledSectionIds.filter((id) =>
+          scope.classTeacherSectionIds.has(id),
+        );
+        if (allowedSectionIds.length === 0) {
+          throw new ForbiddenException({
+            code: ErrorCode.FORBIDDEN_INSUFFICIENT_PERMISSIONS,
+            message: "Only class teachers or exam admins may view section hall tickets.",
+          });
+        }
+      } else if (isFamily) {
+        allowedStudentIds = await this.getAccessibleStudentIdsForFamily(tx, schoolId, actor);
+        if (allowedStudentIds.length === 0) {
+          return { logoObjectKey: exam.school.logoObjectKey, tickets: [] };
+        }
+      }
+
+      if (query.sectionId) {
+        if (!allowedSectionIds.includes(query.sectionId)) {
+          throw new ForbiddenException({
+            code: ErrorCode.FORBIDDEN_INSUFFICIENT_PERMISSIONS,
+            message: "You do not have access to hall tickets for this section.",
+          });
+        }
+        allowedSectionIds = [query.sectionId];
+      }
+
+      if (query.studentId) {
+        if (allowedStudentIds && !allowedStudentIds.includes(query.studentId)) {
+          throw new ForbiddenException({
+            code: ErrorCode.FORBIDDEN_INSUFFICIENT_PERMISSIONS,
+            message: "You do not have access to this student's hall ticket.",
+          });
+        }
+        allowedStudentIds = [query.studentId];
+      }
+
+      const enrollments = await tx.enrollment.findMany({
+        where: {
+          schoolId,
+          academicYearId: exam.academicYearId,
+          sectionId: { in: allowedSectionIds },
+          status: "active",
+          deletedAt: null,
+          ...(allowedStudentIds ? { studentId: { in: allowedStudentIds } } : {}),
+        },
+        include: {
+          student: {
+            select: { id: true, firstName: true, lastName: true, admissionNumber: true },
+          },
+          section: { select: { id: true, name: true, schoolClass: { select: { name: true } } } },
+        },
+        orderBy: [{ sectionId: "asc" }, { studentId: "asc" }],
+      });
+
+      const resolvedTickets: HallTicketRenderInput[] = enrollments.map((enr) => {
+        // Strictly limited to the student's own enrolled section
+        const sectionSubjects = exam.subjects.filter((s) => s.sectionId === enr.sectionId);
+        return {
+          schoolName: exam.school.name,
+          logoDataUri: null,
+          examName: exam.name,
+          academicYearName: exam.academicYear.name,
+          studentName: `${enr.student.firstName} ${enr.student.lastName}`,
+          admissionNumber: enr.student.admissionNumber,
+          className: enr.section.schoolClass.name,
+          sectionName: enr.section.name,
+          subjects: sectionSubjects.map((s) => ({
+            subjectName: s.subject.name,
+            subjectCode: s.subject.code,
+            examDate: s.examDate.toISOString().slice(0, 10),
+            startMinute: s.startMinute,
+            endMinute: s.endMinute,
+          })),
+        };
+      });
+
+      return { logoObjectKey: exam.school.logoObjectKey, tickets: resolvedTickets };
+    });
+
+    let logoDataUri: string | null = null;
+    if (logoObjectKey) {
+      const { buffer } = await this.storage.getObjectBuffer(logoObjectKey).catch(() => ({
+        buffer: Buffer.alloc(0),
+      }));
+      const mime = detectLogoMimeType(buffer);
+      if (mime) {
+        logoDataUri = `data:${mime};base64,${buffer.toString("base64")}`;
+      }
+    }
+
+    return {
+      logoDataUri,
+      tickets: tickets.map((t) => ({ ...t, logoDataUri })),
+    };
+  }
+
+  async getHallTickets(
+    schoolId: string,
+    examId: string,
+    actorUserId: string,
+    permissions: string[],
+    query: HallTicketsQueryDto,
+  ) {
+    const { tickets } = await this.resolveHallTicketData(
+      schoolId,
+      examId,
+      actorUserId,
+      permissions,
+      query,
+    );
+    return { tickets: tickets.map(({ logoDataUri: _logo, ...rest }) => rest) };
+  }
+
+  async getHallTicketsPdf(
+    schoolId: string,
+    examId: string,
+    actorUserId: string,
+    permissions: string[],
+    query: HallTicketsQueryDto,
+  ): Promise<Buffer> {
+    const { tickets } = await this.resolveHallTicketData(
+      schoolId,
+      examId,
+      actorUserId,
+      permissions,
+      query,
+      true,
+    );
+    if (tickets.length === 0) {
+      throw new NotFoundException({
+        code: ErrorCode.NOT_FOUND,
+        message: "No hall tickets found for the requested scope.",
+      });
+    }
+    const html = renderHallTicketsHtml(tickets);
+    return this.gotenberg.renderHtmlToPdf(html);
+  }
+
+  // ------------------------------------------------------------------
+  // Report Card PDFs (Queue, Status, Retry, Download, Snapshot & Invalidation)
+  // ------------------------------------------------------------------
+
+  async enqueueClassReportCards(
+    schoolId: string,
+    examId: string,
+    classId: string,
+    actorUserId: string,
+  ) {
+    assertUuid(examId, "Exam");
+    assertUuid(classId, "Class");
+
+    const job = await this.prisma.withTenant(schoolId, async (tx) => {
+      const release = await tx.examClassRelease.findUnique({
+        where: { schoolId_examId_classId: { schoolId, examId, classId } },
+      });
+      if (release?.status !== "published") {
+        throw new ConflictException({
+          code: ErrorCode.RESULTS_NOT_PUBLISHED,
+          message: "Results must be published for this class before generating report cards.",
+        });
+      }
+
+      const totalCount = await tx.examStudentResult.count({
+        where: { schoolId, examId, classId },
+      });
+      const created = await tx.reportCardJob.create({
+        data: {
+          schoolId,
+          examId,
+          classId,
+          publishVersion: release.publishVersion,
+          status: "queued",
+          totalCount,
+          generatedCount: 0,
+          requestedByUserId: actorUserId,
+        },
+      });
+      await tx.auditLog.create({
+        data: {
+          schoolId,
+          userId: actorUserId,
+          action: "ASSESSMENT.REPORT_CARD_JOB_QUEUED",
+          resource: "REPORT_CARD_JOB",
+          resourceId: created.id,
+          payload: { examId, classId, totalCount, publishVersion: release.publishVersion },
+        },
+      });
+      return created;
+    });
+
+    try {
+      await this.reportCardQueue.enqueueGenerateReportCards({
+        schoolId,
+        jobId: job.id,
+        examId,
+        classId,
+        publishVersion: job.publishVersion,
+      });
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : "Failed to enqueue job.";
+      await this.prisma.withTenant(schoolId, (tx) =>
+        tx.reportCardJob.update({
+          where: { id: job.id },
+          data: { status: "failed", errorMessage: reason.slice(0, 500) },
+        }),
+      );
+      throw new ServiceUnavailableException({
+        code: ErrorCode.SERVICE_UNAVAILABLE,
+        message: "Failed to queue report card generation job. You may retry this job.",
+      });
+    }
+    return job;
+  }
+
+  async retryReportCardJob(schoolId: string, jobId: string, actorUserId: string) {
+    assertUuid(jobId, "Report card job");
+
+    const job = await this.prisma.withTenant(schoolId, async (tx) => {
+      const existing = await tx.reportCardJob.findFirst({
+        where: { id: jobId, schoolId },
+      });
+      if (!existing) {
+        throw new NotFoundException({
+          code: ErrorCode.NOT_FOUND,
+          message: "Report card job not found.",
+        });
+      }
+      if (existing.status !== "failed") {
+        throw new ConflictException({
+          code: ErrorCode.CONFLICT,
+          message: "Only failed report card jobs can be retried.",
+        });
+      }
+      const release = await tx.examClassRelease.findUnique({
+        where: {
+          schoolId_examId_classId: {
+            schoolId,
+            examId: existing.examId,
+            classId: existing.classId,
+          },
+        },
+      });
+      if (release?.status !== "published") {
+        throw new ConflictException({
+          code: ErrorCode.RESULTS_NOT_PUBLISHED,
+          message: "Results must be published for this class before retrying report cards.",
+        });
+      }
+
+      const updated = await tx.reportCardJob.update({
+        where: { id: jobId },
+        data: {
+          status: "queued",
+          errorMessage: null,
+          generatedCount: 0,
+          publishVersion: release.publishVersion,
+        },
+      });
+      await tx.auditLog.create({
+        data: {
+          schoolId,
+          userId: actorUserId,
+          action: "ASSESSMENT.REPORT_CARD_JOB_RETRIED",
+          resource: "REPORT_CARD_JOB",
+          resourceId: jobId,
+          payload: {
+            examId: existing.examId,
+            classId: existing.classId,
+            publishVersion: release.publishVersion,
+          },
+        },
+      });
+      return updated;
+    });
+
+    try {
+      await this.reportCardQueue.enqueueGenerateReportCards({
+        schoolId,
+        jobId: job.id,
+        examId: job.examId,
+        classId: job.classId,
+        publishVersion: job.publishVersion,
+      });
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : "Failed to enqueue job.";
+      await this.prisma.withTenant(schoolId, (tx) =>
+        tx.reportCardJob.update({
+          where: { id: job.id },
+          data: { status: "failed", errorMessage: reason.slice(0, 500) },
+        }),
+      );
+      throw new ServiceUnavailableException({
+        code: ErrorCode.SERVICE_UNAVAILABLE,
+        message: "Failed to queue report card generation job. Please retry again.",
+      });
+    }
+    return job;
+  }
+
+  async getReportCardJob(
+    schoolId: string,
+    jobId: string,
+    actorUserId: string,
+    permissions: string[],
+  ) {
+    assertUuid(jobId, "Report card job");
+    return this.prisma.withTenant(schoolId, async (tx) => {
+      const actor = await this.resolveActor(tx, schoolId, actorUserId, permissions);
+      if (!isStaffAdmin(actor.roles)) {
+        throw new ForbiddenException({
+          code: ErrorCode.FORBIDDEN_INSUFFICIENT_PERMISSIONS,
+          message: "Only principals or exam coordinators may view report card jobs.",
+        });
+      }
+      const job = await tx.reportCardJob.findFirst({
+        where: { id: jobId, schoolId },
+      });
+      if (!job) {
+        throw new NotFoundException({
+          code: ErrorCode.NOT_FOUND,
+          message: "Report card job not found.",
+        });
+      }
+      return job;
+    });
+  }
+
+  async getReportCardPdfDownloadUrl(
+    schoolId: string,
+    examId: string,
+    studentId: string,
+    actorUserId: string,
+    permissions: string[],
+  ) {
+    assertUuid(examId, "Exam");
+    assertUuid(studentId, "Student");
+
+    const objectKey = await this.prisma.withTenant(schoolId, async (tx) => {
+      const actor = await this.resolveActor(tx, schoolId, actorUserId, permissions);
+      const isAdmin = isStaffAdmin(actor.roles);
+      const isTeacher = !isAdmin && actor.roles.includes("teacher");
+      const isFamily =
+        !isAdmin &&
+        !isTeacher &&
+        (actor.roles.includes("parent") || actor.roles.includes("student"));
+
+      if (!isAdmin && !isTeacher && !isFamily) {
+        throw new ForbiddenException({
+          code: ErrorCode.FORBIDDEN_INSUFFICIENT_PERMISSIONS,
+          message: "You do not have permission to download report card PDFs.",
+        });
+      }
+
+      if (isFamily) {
+        const accessible = await this.getAccessibleStudentIdsForFamily(tx, schoolId, actor);
+        if (!accessible.includes(studentId)) {
+          throw new ForbiddenException({
+            code: ErrorCode.FORBIDDEN_INSUFFICIENT_PERMISSIONS,
+            message: "You may download report cards only for yourself or your linked children.",
+          });
+        }
+      }
+
+      const result = await tx.examStudentResult.findUnique({
+        where: { schoolId_examId_studentId: { schoolId, examId, studentId } },
+        select: { classId: true, sectionId: true },
+      });
+      if (!result) {
+        throw new NotFoundException({
+          code: ErrorCode.NOT_FOUND,
+          message: "Student exam result not found.",
+        });
+      }
+
+      if (isTeacher) {
+        const scope = await this.getTeacherAccessibleScope(tx, schoolId, actor.userId);
+        if (!scope.classTeacherSectionIds.has(result.sectionId)) {
+          throw new ForbiddenException({
+            code: ErrorCode.FORBIDDEN_INSUFFICIENT_PERMISSIONS,
+            message:
+              "Only the class teacher, exam coordinator, or principal may download report cards.",
+          });
+        }
+      }
+
+      const release = await tx.examClassRelease.findUnique({
+        where: { schoolId_examId_classId: { schoolId, examId, classId: result.classId } },
+        select: { status: true },
+      });
+      if (!release || release.status === "unpublished") {
+        throw new ConflictException({
+          code: ErrorCode.RESULTS_NOT_PUBLISHED,
+          message: "Report card is unavailable because class results are not published.",
+        });
+      }
+      if (release.status === "revision_required") {
+        throw new ConflictException({
+          code: ErrorCode.RESULTS_NOT_PUBLISHED,
+          message: "Results are being revised",
+        });
+      }
+
+      const pdf = await tx.reportCardPdf.findUnique({
+        where: { schoolId_examId_studentId: { schoolId, examId, studentId } },
+      });
+      if (!pdf || !pdf.isActive) {
+        throw new ConflictException({
+          code: ErrorCode.RESULTS_NOT_PUBLISHED,
+          message: "Report card PDF is not available or has been invalidated.",
+        });
+      }
+      return pdf.objectKey;
+    });
+
+    const url = await this.storage.getSignedPhotoReadUrl(objectKey);
+    return { url, expiresInSeconds: 120 };
   }
 }

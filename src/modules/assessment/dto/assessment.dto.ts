@@ -127,3 +127,19 @@ export const SetTermGradingSchemeSchema = z.object({
   gradingSchemeId: z.string().uuid(),
 });
 export class SetTermGradingSchemeDto extends createZodDto(SetTermGradingSchemeSchema) {}
+
+export const CreateLogoUploadIntentSchema = z.object({
+  contentType: z.enum(["image/png", "image/jpeg"]),
+});
+export class CreateLogoUploadIntentDto extends createZodDto(CreateLogoUploadIntentSchema) {}
+
+export const ConfirmLogoUploadSchema = z.object({
+  objectKey: z.string().trim().min(1).max(500),
+});
+export class ConfirmLogoUploadDto extends createZodDto(ConfirmLogoUploadSchema) {}
+
+export const HallTicketsQuerySchema = z.object({
+  sectionId: z.string().uuid().optional(),
+  studentId: z.string().uuid().optional(),
+});
+export class HallTicketsQueryDto extends createZodDto(HallTicketsQuerySchema) {}

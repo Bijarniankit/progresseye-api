@@ -83,6 +83,8 @@ export const baseEnvSchema = z.object({
   S3_ACCESS_KEY_ID: z.string().default("minioadmin"),
   S3_SECRET_ACCESS_KEY: z.string().default("minioadmin"),
   S3_FORCE_PATH_STYLE: z.enum(["true", "false"]).default("true"),
+  // PDF Generation (Gotenberg locally: http://localhost:3005)
+  GOTENBERG_URL: z.string().url().default("http://localhost:3005"),
   SMTP_USER: z.string().optional(),
   SMTP_PASS: z.string().optional(),
   MAIL_FROM: z.string().default("TODO-REAL-DATA-MAIL_FROM"),
@@ -270,6 +272,19 @@ export const envSchema = baseEnvSchema.superRefine((data, ctx) => {
         path: ["S3_SECRET_ACCESS_KEY"],
         message:
           "S3_SECRET_ACCESS_KEY cannot use the default minioadmin credential in production or staging.",
+      });
+    }
+    if (
+      !data.GOTENBERG_URL ||
+      data.GOTENBERG_URL.includes("localhost") ||
+      data.GOTENBERG_URL.includes("127.0.0.1") ||
+      data.GOTENBERG_URL.includes("0.0.0.0")
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["GOTENBERG_URL"],
+        message:
+          "GOTENBERG_URL must point to a real Gotenberg PDF service in production or staging.",
       });
     }
   }
