@@ -6252,7 +6252,7 @@
             "bearer": []
           }
         ],
-        "summary": "Render A4 hall tickets PDF via Gotenberg",
+        "summary": "Render A4 hall tickets PDF via Gotenberg (rate-limited; 1 student for family, section required for staff)",
         "tags": [
           "Assessment"
         ]
@@ -6319,6 +6319,35 @@
           }
         ],
         "summary": "Get status of a bulk report card PDF generation job",
+        "tags": [
+          "Assessment"
+        ]
+      }
+    },
+    "/api/v1/assessment/report-card-jobs/{jobId}/retry": {
+      "post": {
+        "operationId": "AssessmentController_retryReportCardJob",
+        "parameters": [
+          {
+            "name": "jobId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Retry a failed bulk report card PDF generation job",
         "tags": [
           "Assessment"
         ]

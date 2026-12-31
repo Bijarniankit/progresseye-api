@@ -5,6 +5,7 @@ import {
   ForbiddenException,
   Injectable,
   NotFoundException,
+  ServiceUnavailableException,
 } from "@nestjs/common";
 import { Prisma } from "@prisma/client";
 import { ErrorCode } from "../../../common/errors/error-codes.enum";
@@ -2121,12 +2122,14 @@ export class AssessmentService {
           examId,
           classId,
           status: "published",
+          publishVersion: 1,
           publishedAt: new Date(),
           publishedByUserId: actorUserId,
           schemeSnapshotJson,
         },
         update: {
           status: "published",
+          publishVersion: { increment: 1 },
           publishedAt: new Date(),
           publishedByUserId: actorUserId,
           unpublishedAt: null,
@@ -2654,6 +2657,7 @@ export class AssessmentService {
     actorUserId: string,
     permissions: string[],
     query: HallTicketsQueryDto,
+    requireScopeForPdf = false,
   ): Promise<{ logoDataUri: string | null; tickets: HallTicketRenderInput[] }> {
     assertUuid(examId, "Exam");
 
@@ -2670,6 +2674,21 @@ export class AssessmentService {
           code: ErrorCode.FORBIDDEN_INSUFFICIENT_PERMISSIONS,
           message: "You do not have permission to view hall tickets.",
         });
+      }
+
+      if (requireScopeForPdf) {
+        if (isFamily && !query.studentId) {
+          throw new BadRequestException({
+            code: ErrorCode.VALIDATION_ERROR,
+            message: "studentId is required when rendering a hall ticket PDF.",
+          });
+        }
+        if ((isAdmin || isTeacher) && !query.sectionId) {
+          throw new BadRequestException({
+            code: ErrorCode.VALIDATION_ERROR,
+            message: "sectionId is required for staff bulk hall ticket PDF rendering.",
+          });
+        }
       }
 
       const exam = await tx.exam.findFirst({
@@ -2840,6 +2859,7 @@ export class AssessmentService {
       actorUserId,
       permissions,
       query,
+      true,
     );
     if (tickets.length === 0) {
       throw new NotFoundException({
@@ -2852,7 +2872,7 @@ export class AssessmentService {
   }
 
   // ------------------------------------------------------------------
-  // Report Card PDFs (Queue, Status, Download, Snapshot & Invalidation)
+  // Report Card PDFs (Queue, Status, Retry, Download, Snapshot & Invalidation)
   // ------------------------------------------------------------------
 
   async enqueueClassReportCards(
@@ -2868,7 +2888,7 @@ export class AssessmentService {
       const release = await tx.examClassRelease.findUnique({
         where: { schoolId_examId_classId: { schoolId, examId, classId } },
       });
-      if (!release || release.status !== "published") {
+      if (release?.status !== "published") {
         throw new ConflictException({
           code: ErrorCode.RESULTS_NOT_PUBLISHED,
           message: "Results must be published for this class before generating report cards.",
@@ -2883,6 +2903,7 @@ export class AssessmentService {
           schoolId,
           examId,
           classId,
+          publishVersion: release.publishVersion,
           status: "queued",
           totalCount,
           generatedCount: 0,
@@ -2896,18 +2917,118 @@ export class AssessmentService {
           action: "ASSESSMENT.REPORT_CARD_JOB_QUEUED",
           resource: "REPORT_CARD_JOB",
           resourceId: created.id,
-          payload: { examId, classId, totalCount },
+          payload: { examId, classId, totalCount, publishVersion: release.publishVersion },
         },
       });
       return created;
     });
 
-    await this.reportCardQueue.enqueueGenerateReportCards({
-      schoolId,
-      jobId: job.id,
-      examId,
-      classId,
+    try {
+      await this.reportCardQueue.enqueueGenerateReportCards({
+        schoolId,
+        jobId: job.id,
+        examId,
+        classId,
+        publishVersion: job.publishVersion,
+      });
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : "Failed to enqueue job.";
+      await this.prisma.withTenant(schoolId, (tx) =>
+        tx.reportCardJob.update({
+          where: { id: job.id },
+          data: { status: "failed", errorMessage: reason.slice(0, 500) },
+        }),
+      );
+      throw new ServiceUnavailableException({
+        code: ErrorCode.SERVICE_UNAVAILABLE,
+        message: "Failed to queue report card generation job. You may retry this job.",
+      });
+    }
+    return job;
+  }
+
+  async retryReportCardJob(schoolId: string, jobId: string, actorUserId: string) {
+    assertUuid(jobId, "Report card job");
+
+    const job = await this.prisma.withTenant(schoolId, async (tx) => {
+      const existing = await tx.reportCardJob.findFirst({
+        where: { id: jobId, schoolId },
+      });
+      if (!existing) {
+        throw new NotFoundException({
+          code: ErrorCode.NOT_FOUND,
+          message: "Report card job not found.",
+        });
+      }
+      if (existing.status !== "failed") {
+        throw new ConflictException({
+          code: ErrorCode.CONFLICT,
+          message: "Only failed report card jobs can be retried.",
+        });
+      }
+      const release = await tx.examClassRelease.findUnique({
+        where: {
+          schoolId_examId_classId: {
+            schoolId,
+            examId: existing.examId,
+            classId: existing.classId,
+          },
+        },
+      });
+      if (release?.status !== "published") {
+        throw new ConflictException({
+          code: ErrorCode.RESULTS_NOT_PUBLISHED,
+          message: "Results must be published for this class before retrying report cards.",
+        });
+      }
+
+      const updated = await tx.reportCardJob.update({
+        where: { id: jobId },
+        data: {
+          status: "queued",
+          errorMessage: null,
+          generatedCount: 0,
+          publishVersion: release.publishVersion,
+        },
+      });
+      await tx.auditLog.create({
+        data: {
+          schoolId,
+          userId: actorUserId,
+          action: "ASSESSMENT.REPORT_CARD_JOB_RETRIED",
+          resource: "REPORT_CARD_JOB",
+          resourceId: jobId,
+          payload: {
+            examId: existing.examId,
+            classId: existing.classId,
+            publishVersion: release.publishVersion,
+          },
+        },
+      });
+      return updated;
     });
+
+    try {
+      await this.reportCardQueue.enqueueGenerateReportCards({
+        schoolId,
+        jobId: job.id,
+        examId: job.examId,
+        classId: job.classId,
+        publishVersion: job.publishVersion,
+      });
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : "Failed to enqueue job.";
+      await this.prisma.withTenant(schoolId, (tx) =>
+        tx.reportCardJob.update({
+          where: { id: job.id },
+          data: { status: "failed", errorMessage: reason.slice(0, 500) },
+        }),
+      );
+      throw new ServiceUnavailableException({
+        code: ErrorCode.SERVICE_UNAVAILABLE,
+        message: "Failed to queue report card generation job. Please retry again.",
+      });
+    }
     return job;
   }
 

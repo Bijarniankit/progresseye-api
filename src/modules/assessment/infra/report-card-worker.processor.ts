@@ -1,5 +1,5 @@
 import { Injectable, Logger, OnModuleDestroy } from "@nestjs/common";
-import { Queue } from "bullmq";
+import { type Job, Queue, Worker } from "bullmq";
 import { AppConfigService } from "../../../config/config.service";
 import { PrismaService } from "../../../infra/prisma/prisma.service";
 import { S3StorageService } from "../../../infra/storage/s3-storage.service";
@@ -15,11 +15,11 @@ export interface GenerateReportCardsPayload {
   jobId: string;
   examId: string;
   classId: string;
+  publishVersion: number;
 }
 
 @Injectable()
 export class ReportCardQueueService implements OnModuleDestroy {
-  private readonly logger = new Logger(ReportCardQueueService.name);
   private queue: Queue | null = null;
 
   constructor(private readonly configService: AppConfigService) {}
@@ -38,18 +38,12 @@ export class ReportCardQueueService implements OnModuleDestroy {
   }
 
   async enqueueGenerateReportCards(payload: GenerateReportCardsPayload): Promise<void> {
-    try {
-      await this.getQueue().add(GENERATE_REPORT_CARDS_JOB, payload, {
-        attempts: 3,
-        backoff: { type: "exponential", delay: 2000 },
-        removeOnComplete: 100,
-        removeOnFail: 100,
-      });
-    } catch (err) {
-      this.logger.warn(
-        `Failed to enqueue report card job ${payload.jobId}: ${err instanceof Error ? err.message : "unknown"}`,
-      );
-    }
+    await this.getQueue().add(GENERATE_REPORT_CARDS_JOB, payload, {
+      attempts: 3,
+      backoff: { type: "exponential", delay: 2000 },
+      removeOnComplete: 100,
+      removeOnFail: 100,
+    });
   }
 
   async onModuleDestroy(): Promise<void> {
@@ -66,10 +60,15 @@ export async function executeGenerateReportCardsJob(
   gotenberg: GotenbergService,
   payload: GenerateReportCardsPayload,
 ): Promise<{ status: "completed" | "failed"; generatedCount: number }> {
-  const { schoolId, jobId, examId, classId } = payload;
+  const { schoolId, jobId, examId, classId, publishVersion } = payload;
 
   try {
     const context = await prisma.withTenant(schoolId, async (tx) => {
+      const jobRow = await tx.reportCardJob.findFirstOrThrow({
+        where: { id: jobId, schoolId },
+      });
+      const expectedVersion = publishVersion ?? jobRow.publishVersion;
+
       await tx.reportCardJob.update({
         where: { id: jobId },
         data: { status: "processing" },
@@ -78,8 +77,12 @@ export async function executeGenerateReportCardsJob(
       const release = await tx.examClassRelease.findUnique({
         where: { schoolId_examId_classId: { schoolId, examId, classId } },
       });
-      if (!release || release.status !== "published" || !release.schemeSnapshotJson) {
-        throw new Error("Class results must be published before generating report cards.");
+      if (
+        release?.status !== "published" ||
+        !release.schemeSnapshotJson ||
+        release.publishVersion !== expectedVersion
+      ) {
+        throw new Error("Class results were unpublished or republished before rendering started.");
       }
 
       const [school, exam, schoolClass, results, examSubjects] = await Promise.all([
@@ -120,7 +123,7 @@ export async function executeGenerateReportCardsJob(
         }),
       ]);
 
-      return { release, school, exam, schoolClass, results, examSubjects };
+      return { expectedVersion, release, school, exam, schoolClass, results, examSubjects };
     });
 
     let logoDataUri: string | null = null;
@@ -184,12 +187,26 @@ export async function executeGenerateReportCardsJob(
       });
 
       await prisma.withTenant(schoolId, async (tx) => {
-        // Re-verify class is still published before activating PDF
-        const currentRelease = await tx.examClassRelease.findUnique({
-          where: { schoolId_examId_classId: { schoolId, examId, classId } },
-          select: { status: true },
-        });
-        const stillPublished = currentRelease?.status === "published";
+        // Lock exam_class_releases row to verify publishVersion matches before activating PDF
+        const lockedReleases = await tx.$queryRaw<
+          Array<{ status: string; publish_version: number }>
+        >`
+          SELECT status, publish_version
+          FROM exam_class_releases
+          WHERE school_id = ${schoolId}::uuid
+            AND exam_id = ${examId}::uuid
+            AND class_id = ${classId}::uuid
+          FOR UPDATE
+        `;
+        const currentRelease = lockedReleases[0];
+        if (
+          !currentRelease ||
+          currentRelease.status !== "published" ||
+          currentRelease.publish_version !== context.expectedVersion
+        ) {
+          throw new Error("Class results were unpublished or republished during rendering.");
+        }
+
         await tx.reportCardPdf.upsert({
           where: { schoolId_examId_studentId: { schoolId, examId, studentId: res.studentId } },
           create: {
@@ -198,15 +215,15 @@ export async function executeGenerateReportCardsJob(
             classId,
             studentId: res.studentId,
             objectKey,
-            isActive: stillPublished,
-            invalidatedAt: stillPublished ? null : new Date(),
+            isActive: true,
+            invalidatedAt: null,
           },
           update: {
             classId,
             objectKey,
-            isActive: stillPublished,
+            isActive: true,
             generatedAt: new Date(),
-            invalidatedAt: stillPublished ? null : new Date(),
+            invalidatedAt: null,
           },
         });
       });
@@ -232,4 +249,28 @@ export async function executeGenerateReportCardsJob(
     );
     return { status: "failed", generatedCount: 0 };
   }
+}
+
+export function createReportCardWorker(
+  redisHost: string,
+  redisPort: number,
+  prisma: PrismaService,
+  storage: S3StorageService,
+  gotenberg: GotenbergService,
+): Worker {
+  const logger = new Logger("ReportCardWorker");
+  return new Worker(
+    REPORT_CARD_QUEUE,
+    async (job: Job<GenerateReportCardsPayload>) => {
+      if (job.name !== GENERATE_REPORT_CARDS_JOB) {
+        return;
+      }
+      logger.log(`Processing report card job ${job.data.jobId} (v${job.data.publishVersion})`);
+      await executeGenerateReportCardsJob(prisma, storage, gotenberg, job.data);
+    },
+    {
+      connection: { host: redisHost, port: redisPort, maxRetriesPerRequest: null },
+      concurrency: 2,
+    },
+  );
 }

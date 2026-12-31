@@ -43,6 +43,7 @@ describe("Environment Configuration Validation", () => {
         S3_ENDPOINT: "https://s3.staging.progresseye.com",
         S3_ACCESS_KEY_ID: "staging-s3-access-key",
         S3_SECRET_ACCESS_KEY: "staging-s3-secret-key",
+        GOTENBERG_URL: "https://gotenberg.staging.progresseye.com",
       });
       expect(env.DIAGNOSTICS_ENABLED).toBe(true);
     });
@@ -75,6 +76,7 @@ describe("Environment Configuration Validation", () => {
       S3_ENDPOINT: "https://s3.progresseye.com",
       S3_ACCESS_KEY_ID: "prod-s3-access-key",
       S3_SECRET_ACCESS_KEY: "prod-s3-secret-key",
+      GOTENBERG_URL: "https://gotenberg.progresseye.com",
       IMPORT_FINGERPRINT_SECRET: "prod-import-fp-key-a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6",
     };
 
@@ -356,6 +358,7 @@ describe("Environment Configuration Validation", () => {
         S3_ENDPOINT: "https://s3.staging.progresseye.com",
         S3_ACCESS_KEY_ID: "staging-s3-access-key",
         S3_SECRET_ACCESS_KEY: "staging-s3-secret-key",
+        GOTENBERG_URL: "https://gotenberg.staging.progresseye.com",
       });
       expect(env.APP_PUBLIC_URL).toBe("https://staging.progresseye.com");
     });
@@ -376,6 +379,26 @@ describe("Environment Configuration Validation", () => {
         }),
       ).toThrow(
         /S3_ENDPOINT must point to a real object storage endpoint in production or staging/,
+      );
+    });
+
+    it("should reject default localhost GOTENBERG_URL in production and staging", () => {
+      expect(() =>
+        validateEnv({
+          APP_ENV: "staging",
+          DATABASE_URL: "postgresql://postgres:postgres@localhost:5432/staging_db",
+          AUTH_JWT_SECRET: "staging-secure-random-32char-token-signing-key",
+          AUTH_LOG_HMAC_SECRET: "staging-secure-hmac-salt-key-sample",
+          AUTH_GRACE_ENC_KEY: "staging-secure-random-32char-grace-enc-key",
+          AUTH_TOTP_ENC_KEY: "staging-totp-encryption-key-sample-32chars",
+          APP_PUBLIC_URL: "https://staging.progresseye.com",
+          S3_ENDPOINT: "https://s3.staging.progresseye.com",
+          S3_ACCESS_KEY_ID: "staging-s3-access-key",
+          S3_SECRET_ACCESS_KEY: "staging-s3-secret-key",
+          GOTENBERG_URL: "http://localhost:3005",
+        }),
+      ).toThrow(
+        /GOTENBERG_URL must point to a real Gotenberg PDF service in production or staging/,
       );
     });
   });

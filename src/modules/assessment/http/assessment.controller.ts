@@ -14,6 +14,7 @@ import {
   UseGuards,
 } from "@nestjs/common";
 import { ApiBearerAuth, ApiOperation, ApiResponse, ApiTags } from "@nestjs/swagger";
+import { Throttle } from "@nestjs/throttler";
 import type { FastifyReply, FastifyRequest } from "fastify";
 import { AuditHandledInTransaction } from "../../../common/decorators/audit.decorator";
 import { RequirePermission } from "../../../common/decorators/require-permission.decorator";
@@ -599,7 +600,11 @@ export class AssessmentController {
 
   @Get("exams/:examId/hall-tickets/pdf")
   @RequirePermission("assessment.exam.read")
-  @ApiOperation({ summary: "Render A4 hall tickets PDF via Gotenberg" })
+  @Throttle({ default: { limit: 10, ttl: 60000 } })
+  @ApiOperation({
+    summary:
+      "Render A4 hall tickets PDF via Gotenberg (rate-limited; 1 student for family, section required for staff)",
+  })
   @ApiResponse({ status: 200 })
   async getHallTicketsPdf(
     @Req() req: AuthenticatedRequest,
@@ -652,6 +657,16 @@ export class AssessmentController {
       req.user.userId,
       perms,
     );
+  }
+
+  @Post("report-card-jobs/:jobId/retry")
+  @RequirePermission("assessment.exam.write")
+  @AuditHandledInTransaction("AssessmentService writes report card job retry to audit_logs")
+  @HttpCode(HttpStatus.ACCEPTED)
+  @ApiOperation({ summary: "Retry a failed bulk report card PDF generation job" })
+  @ApiResponse({ status: 202 })
+  async retryReportCardJob(@Req() req: AuthenticatedRequest, @Param("jobId") jobId: string) {
+    return this.assessmentService.retryReportCardJob(req.user.schoolId, jobId, req.user.userId);
   }
 
   @Get("exams/:examId/report-cards/:studentId/pdf")

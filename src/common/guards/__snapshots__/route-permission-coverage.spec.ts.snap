@@ -94,6 +94,7 @@ exports[`Route Permission Coverage (Phase 13) should match committed routes snap
   "POST   /api/v1/assessment/grading-schemes/seed-templates AssessmentController.seedTemplates                  RBAC: assessment.exam.write",
   "POST   /api/v1/assessment/moderations                AssessmentController.createModeration               RBAC: assessment.grade.manage",
   "POST   /api/v1/assessment/moderations/:moderationId/review AssessmentController.reviewModeration               RBAC: assessment.grade.unlock",
+  "POST   /api/v1/assessment/report-card-jobs/:jobId/retry AssessmentController.retryReportCardJob             RBAC: assessment.exam.write",
   "POST   /api/v1/assessment/school-logo/confirm        AssessmentController.confirmLogoUpload              RBAC: assessment.exam.write",
   "POST   /api/v1/assessment/school-logo/upload-intent  AssessmentController.createLogoIntent               RBAC: assessment.exam.write",
   "POST   /api/v1/attendance/devices                    AttendanceController.registerDevice                 RBAC: attendance.override.manage",

@@ -2,6 +2,7 @@ import fastifyCookie from "@fastify/cookie";
 import { FastifyAdapter, type NestFastifyApplication } from "@nestjs/platform-fastify";
 import { Test, type TestingModule } from "@nestjs/testing";
 import * as argon2 from "argon2";
+import type { Worker } from "bullmq";
 import request from "supertest";
 import { uuidv7 } from "uuidv7";
 import { AppModule } from "../../src/app.module";
@@ -9,7 +10,11 @@ import { TenantContextService } from "../../src/common/request-context/tenant-co
 import { PrismaService } from "../../src/infra/prisma/prisma.service";
 import { S3StorageService } from "../../src/infra/storage/s3-storage.service";
 import { GotenbergService } from "../../src/modules/assessment/infra/gotenberg.service";
-import { executeGenerateReportCardsJob } from "../../src/modules/assessment/infra/report-card-worker.processor";
+import {
+  createReportCardWorker,
+  executeGenerateReportCardsJob,
+  ReportCardQueueService,
+} from "../../src/modules/assessment/infra/report-card-worker.processor";
 import { RoleService } from "../../src/modules/identity/application/role.service";
 import { TokenService } from "../../src/modules/identity/domain/token.service";
 
@@ -27,6 +32,8 @@ describe("Phase 17b: School Logo, Hall Tickets & Gotenberg Report Card PDFs E2E 
   let appPrisma: PrismaService;
   let storage: S3StorageService;
   let gotenberg: GotenbergService;
+  let reportCardQueue: ReportCardQueueService;
+  let reportCardWorker: Worker | null = null;
   let roleService: RoleService;
   let tokenService: TokenService;
   let dbAvailable = false;
@@ -107,8 +114,13 @@ describe("Phase 17b: School Logo, Hall Tickets & Gotenberg Report Card PDFs E2E 
 
     storage = moduleFixture.get(S3StorageService);
     gotenberg = moduleFixture.get(GotenbergService);
+    reportCardQueue = moduleFixture.get(ReportCardQueueService);
     roleService = moduleFixture.get(RoleService);
     tokenService = moduleFixture.get(TokenService);
+
+    const redisHost = process.env.REDIS_HOST ?? "localhost";
+    const redisPort = Number(process.env.REDIS_PORT ?? "6379");
+    reportCardWorker = createReportCardWorker(redisHost, redisPort, appPrisma, storage, gotenberg);
 
     const pwdHash = await argon2.hash("SecurePass123!");
     await adminPrisma.school.createMany({
@@ -310,6 +322,9 @@ describe("Phase 17b: School Logo, Hall Tickets & Gotenberg Report Card PDFs E2E 
   });
 
   afterAll(async () => {
+    if (reportCardWorker) {
+      await reportCardWorker.close();
+    }
     if (dbAvailable) {
       await adminPrisma.school.deleteMany({ where: { id: { in: [schoolAId, schoolBId] } } });
       await appPrisma.$disconnect();
@@ -449,9 +464,20 @@ describe("Phase 17b: School Logo, Hall Tickets & Gotenberg Report Card PDFs E2E 
     expect(parentTickets.body.tickets[0].subjects).toHaveLength(1);
     expect(parentTickets.body.tickets[0].subjects[0].subjectName).toBe("Mathematics");
 
-    // Render real PDF via Gotenberg
-    const pdfRes = await request(app.getHttpServer())
+    // Family PDF requires studentId (1 ticket per request); staff PDF requires sectionId
+    await request(app.getHttpServer())
       .get(`/api/v1/assessment/exams/${examId}/hall-tickets/pdf`)
+      .set("Authorization", `Bearer ${parentA1Token}`)
+      .expect(400);
+
+    await request(app.getHttpServer())
+      .get(`/api/v1/assessment/exams/${examId}/hall-tickets/pdf`)
+      .set("Authorization", `Bearer ${coordinatorAToken}`)
+      .expect(400);
+
+    // Render real PDF via Gotenberg (family with studentId; staff with sectionId)
+    const pdfRes = await request(app.getHttpServer())
+      .get(`/api/v1/assessment/exams/${examId}/hall-tickets/pdf?studentId=${studentA1Id}`)
       .set("Authorization", `Bearer ${parentA1Token}`)
       .buffer(true)
       .parse((res, cb) => {
@@ -462,6 +488,18 @@ describe("Phase 17b: School Logo, Hall Tickets & Gotenberg Report Card PDFs E2E 
       .expect(200);
     expect(pdfRes.headers["content-type"]).toContain("application/pdf");
     expect((pdfRes.body as Buffer).subarray(0, 5).toString("ascii")).toBe("%PDF-");
+
+    const staffPdfRes = await request(app.getHttpServer())
+      .get(`/api/v1/assessment/exams/${examId}/hall-tickets/pdf?sectionId=${sectionA1BId}`)
+      .set("Authorization", `Bearer ${coordinatorAToken}`)
+      .buffer(true)
+      .parse((res, cb) => {
+        const chunks: Buffer[] = [];
+        res.on("data", (c: Buffer) => chunks.push(c));
+        res.on("end", () => cb(null, Buffer.concat(chunks)));
+      })
+      .expect(200);
+    expect((staffPdfRes.body as Buffer).subarray(0, 5).toString("ascii")).toBe("%PDF-");
 
     // Enter & lock marks for both sections so we can publish Class VIII
     const m1 = await request(app.getHttpServer())
@@ -496,37 +534,39 @@ describe("Phase 17b: School Logo, Hall Tickets & Gotenberg Report Card PDFs E2E 
       .expect(200);
   });
 
-  it("generates report card PDFs via Gotenberg as progresseye_app, serves via signed URL, and invalidates on auto-unpublish and manual unpublish", async () => {
+  async function waitForReportCardJob(jobId: string): Promise<any> {
+    for (let i = 0; i < 60; i++) {
+      const res = await request(app.getHttpServer())
+        .get(`/api/v1/assessment/report-card-jobs/${jobId}`)
+        .set("Authorization", `Bearer ${coordinatorAToken}`)
+        .expect(200);
+      if (res.body.status === "completed" || res.body.status === "failed") {
+        return res.body;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    }
+    throw new Error(`Report card job ${jobId} timed out waiting for real BullMQ worker`);
+  }
+
+  it("processes report card PDFs via real BullMQ worker as progresseye_app, serves via signed URL, and invalidates on auto-unpublish and manual unpublish", async () => {
     if (!dbAvailable) return;
 
-    // Publish Class VIII
+    // Publish Class VIII (publishVersion = 1)
     await request(app.getHttpServer())
       .post(`/api/v1/assessment/exams/${examId}/classes/${classA1Id}/publish`)
       .set("Authorization", `Bearer ${principalAToken}`)
       .expect(200);
 
-    // Queue report card job
+    // Enqueue through the API and let the real BullMQ worker finish the job
     const jobRes = await request(app.getHttpServer())
       .post(`/api/v1/assessment/exams/${examId}/classes/${classA1Id}/report-cards/generate`)
       .set("Authorization", `Bearer ${coordinatorAToken}`)
       .expect(202);
     const jobId = jobRes.body.id as string;
 
-    // Execute worker processor directly using appPrisma (progresseye_app) + real MinIO + real Gotenberg
-    const workerOutcome = await executeGenerateReportCardsJob(appPrisma, storage, gotenberg, {
-      schoolId: schoolAId,
-      jobId,
-      examId,
-      classId: classA1Id,
-    });
-    expect(workerOutcome.status).toBe("completed");
-    expect(workerOutcome.generatedCount).toBe(2);
-
-    const jobStatus = await request(app.getHttpServer())
-      .get(`/api/v1/assessment/report-card-jobs/${jobId}`)
-      .set("Authorization", `Bearer ${coordinatorAToken}`)
-      .expect(200);
-    expect(jobStatus.body.status).toBe("completed");
+    const completedJob = await waitForReportCardJob(jobId);
+    expect(completedJob.status).toBe("completed");
+    expect(completedJob.generatedCount).toBe(2);
 
     // Cross-school isolation: School B gets 404 on job
     await request(app.getHttpServer())
@@ -579,7 +619,7 @@ describe("Phase 17b: School Logo, Hall Tickets & Gotenberg Report Card PDFs E2E 
       .expect(409);
     expect(afterAutoUnpub.body.code).toBe("RESULTS_NOT_PUBLISHED");
 
-    // Re-publish, re-generate, verify downloadable, then manual unpublish makes PDF undownloadable
+    // Re-publish (publishVersion = 2), re-generate via real worker, verify downloadable, then manual unpublish
     await request(app.getHttpServer())
       .post(`/api/v1/assessment/exams/${examId}/classes/${classA1Id}/publish`)
       .set("Authorization", `Bearer ${principalAToken}`)
@@ -590,18 +630,24 @@ describe("Phase 17b: School Logo, Hall Tickets & Gotenberg Report Card PDFs E2E 
         .set("Authorization", `Bearer ${coordinatorAToken}`)
         .expect(202)
     ).body.id as string;
-    const job2Outcome = await executeGenerateReportCardsJob(appPrisma, storage, gotenberg, {
+    const job2Completed = await waitForReportCardJob(job2Id);
+    expect(job2Completed.status).toBe("completed");
+
+    // Stale render from publishVersion 1 must be refused under lock and must NOT overwrite v2 PDF
+    const staleOutcome = await executeGenerateReportCardsJob(appPrisma, storage, gotenberg, {
       schoolId: schoolAId,
-      jobId: job2Id,
+      jobId,
       examId,
       classId: classA1Id,
+      publishVersion: 1,
     });
-    expect(job2Outcome.status).toBe("completed");
+    expect(staleOutcome.status).toBe("failed");
 
-    await request(app.getHttpServer())
+    const v2StillActive = await request(app.getHttpServer())
       .get(`/api/v1/assessment/exams/${examId}/report-cards/${studentA1Id}/pdf`)
       .set("Authorization", `Bearer ${parentA1Token}`)
       .expect(200);
+    expect(v2StillActive.body.url).toContain(job2Id);
 
     await request(app.getHttpServer())
       .post(`/api/v1/assessment/exams/${examId}/classes/${classA1Id}/unpublish`)
@@ -614,5 +660,67 @@ describe("Phase 17b: School Logo, Hall Tickets & Gotenberg Report Card PDFs E2E 
       .set("Authorization", `Bearer ${parentA1Token}`)
       .expect(409);
     expect(afterManualUnpub.body.code).toBe("RESULTS_NOT_PUBLISHED");
+  });
+
+  it("marks job failed when enqueue fails (503) and allows retrying the failed job", async () => {
+    if (!dbAvailable) return;
+
+    await request(app.getHttpServer())
+      .post(`/api/v1/assessment/exams/${examId}/classes/${classA1Id}/publish`)
+      .set("Authorization", `Bearer ${principalAToken}`)
+      .expect(200);
+
+    const spy = jest
+      .spyOn(reportCardQueue, "enqueueGenerateReportCards")
+      .mockRejectedValueOnce(new Error("Redis connection lost"));
+
+    await request(app.getHttpServer())
+      .post(`/api/v1/assessment/exams/${examId}/classes/${classA1Id}/report-cards/generate`)
+      .set("Authorization", `Bearer ${coordinatorAToken}`)
+      .expect(503);
+    spy.mockRestore();
+
+    const failedJob = await appPrisma.withTenant(schoolAId, (tx) =>
+      tx.reportCardJob.findFirstOrThrow({
+        where: { schoolId: schoolAId, examId, classId: classA1Id },
+        orderBy: { createdAt: "desc" },
+      }),
+    );
+    expect(failedJob.status).toBe("failed");
+
+    await request(app.getHttpServer())
+      .post(`/api/v1/assessment/report-card-jobs/${failedJob.id}/retry`)
+      .set("Authorization", `Bearer ${coordinatorAToken}`)
+      .expect(202);
+
+    let finished = false;
+    for (let i = 0; i < 60; i++) {
+      const check = await request(app.getHttpServer())
+        .get(`/api/v1/assessment/report-card-jobs/${failedJob.id}`)
+        .set("Authorization", `Bearer ${coordinatorAToken}`)
+        .expect(200);
+      if (check.body.status === "completed") {
+        finished = true;
+        break;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    }
+    expect(finished).toBe(true);
+  });
+
+  it("rate limits family hall ticket PDF rendering", async () => {
+    if (!dbAvailable) return;
+
+    let got429 = false;
+    for (let i = 0; i < 12; i++) {
+      const res = await request(app.getHttpServer())
+        .get(`/api/v1/assessment/exams/${examId}/hall-tickets/pdf?studentId=${studentA1Id}`)
+        .set("Authorization", `Bearer ${parentA1Token}`);
+      if (res.status === 429) {
+        got429 = true;
+        break;
+      }
+    }
+    expect(got429).toBe(true);
   });
 });

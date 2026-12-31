@@ -3,6 +3,8 @@ import { AppConfigService } from "./config/config.service";
 import { validateEnv } from "./config/env.schema";
 import { PrismaService } from "./infra/prisma/prisma.service";
 import { S3StorageService } from "./infra/storage/s3-storage.service";
+import { GotenbergService } from "./modules/assessment/infra/gotenberg.service";
+import { createReportCardWorker } from "./modules/assessment/infra/report-card-worker.processor";
 import {
   ATTENDANCE_MAINTENANCE_QUEUE,
   createAttendanceMaintenanceWorker,
@@ -36,11 +38,13 @@ async function bootstrapWorker() {
   await prisma.$connect();
   const configService = new AppConfigService();
   const storage = new S3StorageService(configService);
+  const gotenberg = new GotenbergService(configService);
   const importQueueService = new ImportQueueService(configService);
   const importsService = new ImportsService(prisma, storage, importQueueService, configService);
   const photoWorker = createPhotoWorker(redisHost, redisPort, prisma, storage);
   const importWorker = createImportWorker(redisHost, redisPort, importsService, prisma, storage);
   const attendanceWorker = createAttendanceMaintenanceWorker(redisHost, redisPort, prisma);
+  const reportCardWorker = createReportCardWorker(redisHost, redisPort, prisma, storage, gotenberg);
 
   const cleanupQueue = new Queue(PEOPLE_PHOTO_QUEUE, {
     connection: { host: redisHost, port: redisPort, maxRetriesPerRequest: null },
@@ -84,6 +88,7 @@ async function bootstrapWorker() {
     await photoWorker.close();
     await importWorker.close();
     await attendanceWorker.close();
+    await reportCardWorker.close();
     await cleanupQueue.close();
     await importSchedulerQueue.close();
     await attendanceSchedulerQueue.close();

@@ -1273,6 +1273,7 @@ model ExamClassRelease {
   examId             String    @map("exam_id") @db.Uuid
   classId            String    @map("class_id") @db.Uuid
   status             String    @default("unpublished")
+  publishVersion     Int       @default(1) @map("publish_version")
   publishedAt        DateTime? @map("published_at")
   publishedByUserId  String?   @map("published_by_user_id") @db.Uuid
   unpublishedAt      DateTime? @map("unpublished_at")
@@ -1457,6 +1458,7 @@ model ReportCardJob {
   schoolId          String   @map("school_id") @db.Uuid
   examId            String   @map("exam_id") @db.Uuid
   classId           String   @map("class_id") @db.Uuid
+  publishVersion    Int      @default(1) @map("publish_version")
   status            String   @default("queued")
   totalCount        Int      @default(0) @map("total_count")
   generatedCount    Int      @default(0) @map("generated_count")

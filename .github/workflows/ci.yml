@@ -130,7 +130,7 @@ jobs:
 
       - name: Start Gotenberg Container (PDF Generation for E2E)
         run: |
-          docker run -d --name gotenberg-ci -p 3005:3000 gotenberg/gotenberg:8
+          docker run -d --name gotenberg-ci -p 3005:3000 gotenberg/gotenberg:8 gotenberg --chromium-disable-javascript=true
           for i in $(seq 1 40); do
             if curl -sf http://localhost:3005/health; then
               echo "Gotenberg is healthy"

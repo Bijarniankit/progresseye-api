@@ -57,6 +57,7 @@ services:
     image: gotenberg/gotenberg:8
     container_name: progresseye-gotenberg
     restart: unless-stopped
+    command: ["gotenberg", "--chromium-disable-javascript=true"]
     ports:
       - "3005:3000"
 

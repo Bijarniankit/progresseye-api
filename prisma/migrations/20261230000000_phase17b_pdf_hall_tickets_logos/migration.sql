@@ -3,11 +3,15 @@
 ALTER TABLE "schools"
   ADD COLUMN "logo_object_key" TEXT;
 
+ALTER TABLE "exam_class_releases"
+  ADD COLUMN "publish_version" INTEGER NOT NULL DEFAULT 1;
+
 CREATE TABLE "report_card_jobs" (
   "id"                   UUID NOT NULL DEFAULT gen_random_uuid(),
   "school_id"            UUID NOT NULL,
   "exam_id"              UUID NOT NULL,
   "class_id"             UUID NOT NULL,
+  "publish_version"      INTEGER NOT NULL DEFAULT 1,
   "status"               TEXT NOT NULL DEFAULT 'queued',
   "total_count"          INTEGER NOT NULL DEFAULT 0,
   "generated_count"      INTEGER NOT NULL DEFAULT 0,

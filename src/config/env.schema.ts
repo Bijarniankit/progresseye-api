@@ -274,6 +274,19 @@ export const envSchema = baseEnvSchema.superRefine((data, ctx) => {
           "S3_SECRET_ACCESS_KEY cannot use the default minioadmin credential in production or staging.",
       });
     }
+    if (
+      !data.GOTENBERG_URL ||
+      data.GOTENBERG_URL.includes("localhost") ||
+      data.GOTENBERG_URL.includes("127.0.0.1") ||
+      data.GOTENBERG_URL.includes("0.0.0.0")
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["GOTENBERG_URL"],
+        message:
+          "GOTENBERG_URL must point to a real Gotenberg PDF service in production or staging.",
+      });
+    }
   }
 });
 
