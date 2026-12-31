@@ -14,6 +14,7 @@ describe("Diagnostic Hop Trace E2E", () => {
   const prevS3Endpoint = process.env.S3_ENDPOINT;
   const prevS3AccessKey = process.env.S3_ACCESS_KEY_ID;
   const prevS3SecretKey = process.env.S3_SECRET_ACCESS_KEY;
+  const prevGotenbergUrl = process.env.GOTENBERG_URL;
 
   beforeAll(async () => {
     process.env.DIAGNOSTICS_ENABLED = "true";
@@ -22,6 +23,7 @@ describe("Diagnostic Hop Trace E2E", () => {
     process.env.S3_ENDPOINT = "https://s3.staging.progresseye.com";
     process.env.S3_ACCESS_KEY_ID = "staging-s3-access-key";
     process.env.S3_SECRET_ACCESS_KEY = "staging-s3-secret-key";
+    process.env.GOTENBERG_URL = "https://gotenberg.staging.progresseye.com";
 
     const moduleFixture: TestingModule = await Test.createTestingModule({
       imports: [AppModule],
@@ -57,6 +59,11 @@ describe("Diagnostic Hop Trace E2E", () => {
       delete process.env.S3_SECRET_ACCESS_KEY;
     } else {
       process.env.S3_SECRET_ACCESS_KEY = prevS3SecretKey;
+    }
+    if (prevGotenbergUrl === undefined) {
+      delete process.env.GOTENBERG_URL;
+    } else {
+      process.env.GOTENBERG_URL = prevGotenbergUrl;
     }
   });
 
